@@ -1,0 +1,12 @@
+node_modules/
+data/
+public/app.js
+public/styles.css
+public/apple-touch-icon.png
+public/icon-192.png
+public/icon-512.png
+dist/
+.vercel/
+.DS_Store
+*.log
+

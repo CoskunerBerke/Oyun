@@ -1,0 +1,1124 @@
+'use strict';
+
+const { getDefaultConfig } = require('../shared/games');
+const { generateRandomFleet } = require('../shared/games/battleship');
+const { trUpper, isValidTurkishLetters } = require('../shared/turkish');
+const { createTransport } = require('./transport');
+const sound = require('./sound');
+const { renderWelcome, renderLobby } = require('./views/lobby');
+const { renderGameShell } = require('./views/gameViews');
+const {
+  renderTopbar,
+  renderBottomDock,
+  renderChatModal,
+  renderNetModal,
+  renderShareCodeModal,
+  renderPrivacyCurtain
+} = require('./views/overlays');
+const { escHtml, playerLabel } = require('./views/helpers');
+
+const root = document.getElementById('app');
+
+let snapshot = {
+  mode: 'none',
+  state: null,
+  net: { status: 'idle', bytesSent: 0, bytesReceived: 0, queuedCount: 0, lastSyncAt: null },
+  session: null,
+  activePlayerId: 'p1'
+};
+
+const ui = {
+  theme: 'light',
+  profileName: '',
+  profileAvatar: '🦊',
+  categoryFilter: 'all',
+  selectedGameId: null,
+  gameConfig: {},
+  tourneyVibe: 'mix',
+  tourneyLen: 3,
+  chatOpen: false,
+  unreadChat: 0,
+  lastSeenChatCount: 0,
+  lastSeenReactionId: null,
+  floatingReaction: null,
+  netModalOpen: false,
+  shareModalOpen: false,
+  generatedShareUrl: '',
+  generatedShareRaw: '',
+  curtainForPlayer: null,
+  toastText: '',
+  drafts: {},
+  // Oyun içi yerel taslaklar (canlı güncellemede silinmez!)
+  wordDraft: '',
+  wyrDraft: { pick: null, guess: null },
+  drawColor: 0,
+  drawWidth: 5,
+  bsDraftFleet: null,
+  bsDraftSize: null,
+  bsSelectedShip: 0,
+  bsHoriz: true,
+  lastRoundKey: '',
+  // Mobil / iOS / Tablet PWA durumu
+  canInstallPwa: false,
+  isIosBrowser: false,
+  installDismissed: false
+};
+
+let deferredInstallPrompt = null;
+
+// iPhone 11-16 & iPad (iPadOS dahil) algılama + standalone PWA kontrolü
+(function detectPlatform() {
+  const ua = navigator.userAgent || '';
+  const isIos = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isStandalone =
+    window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  ui.isIosBrowser = isIos && !isStandalone;
+  try {
+    ui.installDismissed = localStorage.getItem('ikimiz_install_dismissed') === '1';
+  } catch (_) {}
+})();
+
+// Android telefon / tablet için tek tıkla "Yükle" desteği
+window.addEventListener('beforeinstallprompt', (ev) => {
+  ev.preventDefault();
+  deferredInstallPrompt = ev;
+  ui.canInstallPwa = true;
+  render();
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  ui.canInstallPwa = false;
+  showToast('İkimiz ana ekranına eklendi! ❤️');
+});
+
+// iOS Safari ses motorunu ilk dokunuşta aç
+window.addEventListener('pointerdown', () => sound.unlockAudio(), { once: true, passive: true });
+
+// Çevrimdışı önbellek (Service Worker) kaydı
+if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
+
+let toastTimer = null;
+let reactionTimer = null;
+let drawingActive = false;
+let pendingRender = false;
+let currentDrawPoints = [];
+
+try {
+  ui.theme = localStorage.getItem('ikimiz_theme') === 'dark' ? 'dark' : 'light';
+  ui.profileName = localStorage.getItem('ikimiz_name') || '';
+  ui.profileAvatar = localStorage.getItem('ikimiz_avatar') || '🦊';
+} catch (_) {}
+
+function applyTheme() {
+  document.documentElement.setAttribute('data-theme', ui.theme);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', ui.theme === 'dark' ? '#171514' : '#FAF6F0');
+}
+applyTheme();
+
+function showToast(msg, ms = 2600) {
+  ui.toastText = msg;
+  render();
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    ui.toastText = '';
+    render();
+  }, ms);
+}
+
+function saveProfilePrefs() {
+  try {
+    localStorage.setItem('ikimiz_name', ui.profileName);
+    localStorage.setItem('ikimiz_avatar', ui.profileAvatar);
+  } catch (_) {}
+}
+
+function copyText(text, successMsg) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard
+      .writeText(text)
+      .then(() => showToast(successMsg))
+      .catch(() => fallbackCopy(text, successMsg));
+  } else {
+    fallbackCopy(text, successMsg);
+  }
+}
+
+function fallbackCopy(text, successMsg) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand('copy');
+    showToast(successMsg);
+  } catch (_) {
+    showToast('Metni elle kopyalayabilirsin.');
+  }
+  document.body.removeChild(ta);
+}
+
+const transport = createTransport((next) => {
+  const prevState = snapshot.state;
+  snapshot = next;
+
+  const st = snapshot.state;
+  if (st) {
+    // Okunmamış sohbet sayacı
+    const chatCount = (st.chat || []).length;
+    if (ui.chatOpen) {
+      ui.lastSeenChatCount = chatCount;
+      ui.unreadChat = 0;
+    } else if (chatCount > ui.lastSeenChatCount) {
+      const latest = st.chat[chatCount - 1];
+      if (latest && latest.from !== st.me) {
+        ui.unreadChat += chatCount - ui.lastSeenChatCount;
+        sound.playNotify();
+      }
+      ui.lastSeenChatCount = chatCount;
+    }
+
+    // Uçuşan tepki
+    if (st.lastReaction && st.lastReaction.id !== ui.lastSeenReactionId) {
+      ui.lastSeenReactionId = st.lastReaction.id;
+      if (prevState) {
+        ui.floatingReaction = {
+          emoji: st.lastReaction.emoji,
+          from: playerLabel(st, st.lastReaction.from)
+        };
+        sound.playTap();
+        if (reactionTimer) clearTimeout(reactionTimer);
+        reactionTimer = setTimeout(() => {
+          ui.floatingReaction = null;
+          render();
+        }, 2500);
+      }
+    }
+
+    // Tur veya oyun değiştiyse geçici taslakları sıfırla
+    const g = st.game;
+    const roundKey = g
+      ? `${g.gameId}:${g.roundIndex || g.round || 0}:${g.phase || ''}:${st.me}`
+      : 'lobby';
+    if (roundKey !== ui.lastRoundKey) {
+      ui.lastRoundKey = roundKey;
+      ui.wyrDraft = { pick: null, guess: null };
+      ui.wordDraft = '';
+      if (g && g.gameId === 'battleship' && g.phase === 'setup' && !g.myFleet) {
+        if (!ui.bsDraftFleet || ui.bsDraftSize !== g.config.size) {
+          ui.bsDraftFleet = generateRandomFleet(g.config.size);
+          ui.bsDraftSize = g.config.size;
+          ui.bsSelectedShip = 0;
+        }
+      } else if (!g || g.gameId !== 'battleship') {
+        ui.bsDraftFleet = null;
+        ui.bsDraftSize = null;
+      }
+    }
+
+    // Oyun yeni bittiyse kutlama sesi
+    if (g && g.finished && (!prevState || !prevState.game || !prevState.game.finished)) {
+      sound.playMatch();
+    }
+  } else {
+    ui.chatOpen = false;
+    ui.unreadChat = 0;
+    ui.lastSeenChatCount = 0;
+    ui.selectedGameId = null;
+  }
+
+  if (drawingActive) {
+    pendingRender = true;
+  } else {
+    render();
+  }
+});
+
+// URL'den otomatik oda kodu (?oda=XXXX) veya Sıralı Kod (#kod=...) oku
+const urlParams = new URLSearchParams(window.location.search);
+const prefillJoinCode = (urlParams.get('oda') || '').toUpperCase().slice(0, 8);
+
+async function checkInitialHashCode() {
+  const hash = window.location.hash || '';
+  if (hash.includes('kod=')) {
+    try {
+      await transport.importLinkCode(hash);
+      showToast('Oyun durumu yüklendi! Sıra sende.');
+      history.replaceState(null, '', window.location.pathname);
+    } catch (err) {
+      showToast(err.message || 'Oyun kodu açılamadı.');
+    }
+  }
+}
+
+function render() {
+  // Aktif odak ve imleci koru (canlı SSE güncellemesinde yazı bölünmesin!)
+  let focusedKey = null;
+  let selStart = null;
+  let selEnd = null;
+  const active = document.activeElement;
+  if (active && active.dataset && active.dataset.keepFocus) {
+    focusedKey = active.dataset.keepFocus;
+    try {
+      selStart = active.selectionStart;
+      selEnd = active.selectionEnd;
+    } catch (_) {}
+  }
+
+  const { mode, state, net } = snapshot;
+  const savedSession = mode === 'none' ? transport.loadSavedSession() : null;
+
+  let mainContent = '';
+  if (!state) {
+    mainContent = renderWelcome(ui, savedSession, prefillJoinCode);
+  } else if (state.game) {
+    mainContent = renderGameShell(state, mode, ui);
+  } else {
+    mainContent = renderLobby(state, mode, ui);
+  }
+
+  const floatingHtml = ui.floatingReaction
+    ? `<div class="floating-reaction"><span>${ui.floatingReaction.emoji}</span><span class="small">${escHtml(
+        ui.floatingReaction.from
+      )}</span></div>`
+    : '';
+
+  const toastHtml = ui.toastText ? `<div class="toast">${escHtml(ui.toastText)}</div>` : '';
+
+  root.innerHTML = `
+    <div class="app-shell">
+      ${renderTopbar({ mode, state, net, theme: ui.theme, muted: sound.isMuted() })}
+      <main class="main-container">
+        ${mainContent}
+      </main>
+      ${renderBottomDock({ mode, state, unreadChat: ui.unreadChat })}
+    </div>
+    ${renderChatModal(state, ui)}
+    ${renderNetModal({ mode, state, net, ui })}
+    ${renderShareCodeModal(state, ui)}
+    ${renderPrivacyCurtain(state, ui)}
+    ${floatingHtml}
+    ${toastHtml}
+  `;
+
+  // Odak geri yükle
+  if (focusedKey) {
+    const el = root.querySelector(`[data-keep-focus="${focusedKey}"]`);
+    if (el) {
+      el.focus();
+      if (selStart != null && el.setSelectionRange) {
+        try {
+          el.setSelectionRange(selStart, selEnd);
+        } catch (_) {}
+      }
+    }
+  }
+
+  // Sohbet en alta kaydır
+  const chatScroll = document.getElementById('chat-scroll');
+  if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
+
+  // Çiz & Tahmin Et tuvalini çiz ve olayları bağla
+  if (state && state.game && state.game.gameId === 'drawGuess') {
+    setupDrawCanvas(state.game);
+  }
+}
+
+// Çizim Tuvali (Ultra hafif vektör çizgi motoru)
+function drawStrokesOnCtx(ctx, strokes, palette) {
+  ctx.fillStyle = '#FFFDF9';
+  ctx.fillRect(0, 0, 320, 220);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (const st of strokes) {
+    if (!st.p || st.p.length < 2) continue;
+    ctx.strokeStyle = palette[st.c] || '#231F20';
+    ctx.lineWidth = st.w || 4;
+    ctx.beginPath();
+    ctx.moveTo(st.p[0], st.p[1]);
+    if (st.p.length === 2) {
+      ctx.lineTo(st.p[0] + 0.5, st.p[1] + 0.5);
+    } else {
+      for (let i = 2; i + 1 < st.p.length; i += 2) {
+        ctx.lineTo(st.p[i], st.p[i + 1]);
+      }
+    }
+    ctx.stroke();
+  }
+}
+
+function setupDrawCanvas(game) {
+  const canvas = document.getElementById('draw-canvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  drawStrokesOnCtx(ctx, game.strokes || [], game.palette);
+
+  const canDraw = game.myRole === 'drawer' && game.phase === 'draw' && !game.finished;
+  if (!canDraw) return;
+
+  // iPhone / iPad Safari'de çizim yaparken sayfa kaymasını / yenilemesini engelle
+  const stopTouchScroll = (ev) => {
+    if (ev.cancelable) ev.preventDefault();
+  };
+  canvas.addEventListener('touchstart', stopTouchScroll, { passive: false });
+  canvas.addEventListener('touchmove', stopTouchScroll, { passive: false });
+
+  function toVirtualCoords(ev) {
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.max(0, Math.min(320, Math.round(((ev.clientX - rect.left) / rect.width) * 320)));
+    const y = Math.max(0, Math.min(220, Math.round(((ev.clientY - rect.top) / rect.height) * 220)));
+    return [x, y];
+  }
+
+  canvas.onpointerdown = (ev) => {
+    ev.preventDefault();
+    canvas.setPointerCapture(ev.pointerId);
+    drawingActive = true;
+    const [x, y] = toVirtualCoords(ev);
+    currentDrawPoints = [x, y];
+    ctx.strokeStyle = game.palette[ui.drawColor] || '#231F20';
+    ctx.lineWidth = ui.drawWidth;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + 0.5, y + 0.5);
+    ctx.stroke();
+  };
+
+  canvas.onpointermove = (ev) => {
+    if (!drawingActive) return;
+    ev.preventDefault();
+    const [x, y] = toVirtualCoords(ev);
+    const lx = currentDrawPoints[currentDrawPoints.length - 2];
+    const ly = currentDrawPoints[currentDrawPoints.length - 1];
+    // Düşük veri optimizasyonu: En az 4px hareket etmeden yeni nokta kaydetme!
+    const distSq = (x - lx) * (x - lx) + (y - ly) * (y - ly);
+    if (distSq < 16 || currentDrawPoints.length >= 230) return;
+
+    currentDrawPoints.push(x, y);
+    ctx.beginPath();
+    ctx.moveTo(lx, ly);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+  };
+
+  const finishStroke = async () => {
+    if (!drawingActive) return;
+    drawingActive = false;
+    const stroke = {
+      c: ui.drawColor,
+      w: ui.drawWidth,
+      p: currentDrawPoints.slice()
+    };
+    currentDrawPoints = [];
+    try {
+      await transport.sendAction('GAME_ACTION', { type: 'STROKE', stroke });
+    } catch (err) {
+      showToast(err.message);
+    }
+    if (pendingRender) {
+      pendingRender = false;
+      render();
+    }
+  };
+
+  canvas.onpointerup = finishStroke;
+  canvas.onpointercancel = finishStroke;
+}
+
+// Amiral Battı manuel gemi yerleştirme
+function tryPlaceDraftShip(r, c) {
+  const g = snapshot.state && snapshot.state.game;
+  if (!g || !ui.bsDraftFleet) return;
+  const size = g.config.size;
+  const idx = ui.bsSelectedShip;
+  const spec = g.config.specs[idx];
+  if (!spec) return;
+
+  const cells = [];
+  for (let i = 0; i < spec.len; i++) {
+    const nr = ui.bsHoriz ? r : r + i;
+    const nc = ui.bsHoriz ? c + i : c;
+    if (nr < 0 || nr >= size || nc < 0 || nc >= size) {
+      showToast('Gemi tahtadan taşıyor — yönü değiştir veya başka kare seç.');
+      return;
+    }
+    cells.push([nr, nc]);
+  }
+
+  // Diğer gemilerle çakışma kontrolü
+  const others = new Set();
+  ui.bsDraftFleet.forEach((sh, sIdx) => {
+    if (sIdx === idx) return;
+    sh.cells.forEach(([sr, sc]) => others.add(`${sr},${sc}`));
+  });
+  for (const [nr, nc] of cells) {
+    if (others.has(`${nr},${nc}`)) {
+      showToast('Başka bir gemiyle çakışıyor.');
+      return;
+    }
+  }
+
+  ui.bsDraftFleet[idx] = { id: spec.id, name: spec.name, len: spec.len, cells };
+  sound.playTap();
+  render();
+}
+
+// Kelime Düellosu tuş işleme
+async function handleWordKey(key) {
+  const st = snapshot.state;
+  const g = st && st.game;
+  if (!g || g.gameId !== 'wordDuel' || g.finished) return;
+  const canType =
+    (g.config.mode === 'race' && g.myBoard && g.myBoard.status === 'playing') ||
+    (g.config.mode === 'custom' && g.phase === 'play' && g.myRole === 'guesser');
+  if (!canType) return;
+
+  if (key === 'BACK') {
+    const arr = Array.from(ui.wordDraft);
+    arr.pop();
+    ui.wordDraft = arr.join('');
+    render();
+    return;
+  }
+
+  if (key === 'ENTER') {
+    if (Array.from(ui.wordDraft).length !== 5) {
+      showToast('5 harf tamamlamalısın.');
+      return;
+    }
+    try {
+      sound.playTap();
+      const word = ui.wordDraft;
+      ui.wordDraft = '';
+      await transport.sendAction('GAME_ACTION', { type: 'GUESS', word });
+    } catch (err) {
+      showToast(err.message);
+    }
+    return;
+  }
+
+  const up = trUpper(key);
+  if (Array.from(up).length === 1 && isValidTurkishLetters(up)) {
+    if (Array.from(ui.wordDraft).length < 5) {
+      ui.wordDraft += up;
+      sound.playTap();
+      render();
+    }
+  }
+}
+
+// Aynı Cihaz modunda otomatik gizlilik perdesi ile oyuncu değiştir
+function maybeLocalSwitchPrompt(nextPid) {
+  if (snapshot.mode !== 'local') return;
+  const st = snapshot.state;
+  if (!st || !st.game || st.game.finished) {
+    transport.switchLocalPlayer(nextPid);
+    return;
+  }
+  const hiddenGames = ['syncMind', 'knowMe', 'wouldYouRather', 'secretWord', 'wordDuel', 'drawGuess', 'battleship'];
+  if (hiddenGames.includes(st.game.gameId)) {
+    ui.curtainForPlayer = nextPid;
+  }
+  transport.switchLocalPlayer(nextPid);
+}
+
+// Gizli bilgisi olmayan masa oyunlarında Aynı Cihaz modunda sırayı otomatik geçir
+function syncLocalPublicTurn() {
+  if (snapshot.mode !== 'local') return;
+  const st = snapshot.state;
+  if (!st || !st.game || st.game.finished) return;
+  if (st.game.turn && st.game.turn !== st.me) {
+    transport.switchLocalPlayer(st.game.turn);
+  }
+}
+
+async function openShareModalForNext() {
+  try {
+    const nextPid = snapshot.state.me === 'p1' ? 'p2' : 'p1';
+    const raw = await transport.exportLinkCode(nextPid);
+    const base = window.location.origin + window.location.pathname;
+    ui.generatedShareRaw = raw;
+    ui.generatedShareUrl = `${base}#kod=${raw}`;
+    ui.shareModalOpen = true;
+    render();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+// GLOBAL OLAY YÖNETİCİLERİ
+root.addEventListener('input', (ev) => {
+  const el = ev.target;
+  const draftKey = el.dataset && el.dataset.draft;
+  if (!draftKey) return;
+  if (draftKey === 'profileName') {
+    ui.profileName = el.value;
+    saveProfilePrefs();
+  } else {
+    ui.drafts[draftKey] = el.value;
+  }
+});
+
+root.addEventListener('change', (ev) => {
+  const el = ev.target;
+  const act = el.dataset && el.dataset.action;
+  if (act === 'set-tourney-vibe') {
+    ui.tourneyVibe = el.value;
+  } else if (act === 'set-tourney-len') {
+    ui.tourneyLen = Number(el.value) || 3;
+  }
+});
+
+root.addEventListener('submit', async (ev) => {
+  const form = ev.target;
+  const formId = form.dataset && form.dataset.form;
+  if (!formId) return;
+  ev.preventDefault();
+
+  try {
+    if (formId === 'chat-form') {
+      const text = (ui.drafts.chatText || '').trim();
+      if (!text) return;
+      ui.drafts.chatText = '';
+      await transport.sendAction('CHAT', { text });
+      sound.playTap();
+    } else if (formId === 'sync-free-form') {
+      const text = (ui.drafts.syncFree || '').trim();
+      if (!text) return;
+      ui.drafts.syncFree = '';
+      await transport.sendAction('GAME_ACTION', { type: 'ANSWER', text });
+      sound.playTap();
+    } else if (formId === 'sw-clue-form') {
+      const text = (ui.drafts.swClue || '').trim();
+      if (!text) return;
+      await transport.sendAction('GAME_ACTION', { type: 'CLUE', text });
+      ui.drafts.swClue = '';
+      sound.playTap();
+    } else if (formId === 'sw-guess-form') {
+      const text = (ui.drafts.swGuess || '').trim();
+      if (!text) return;
+      ui.drafts.swGuess = '';
+      await transport.sendAction('GAME_ACTION', { type: 'GUESS', text });
+      sound.playTap();
+    } else if (formId === 'draw-guess-form') {
+      const text = (ui.drafts.drawGuess || '').trim();
+      if (!text) return;
+      ui.drafts.drawGuess = '';
+      await transport.sendAction('GAME_ACTION', { type: 'GUESS', text });
+      sound.playTap();
+    } else if (formId === 'wd-set-form') {
+      const word = (ui.drafts.wdCustomWord || '').trim();
+      const hint = (ui.drafts.wdCustomHint || '').trim();
+      await transport.sendAction('GAME_ACTION', { type: 'SET_WORD', word, hint });
+      ui.drafts.wdCustomWord = '';
+      ui.drafts.wdCustomHint = '';
+      sound.playTap();
+    }
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+root.addEventListener('click', async (ev) => {
+  const target = ev.target.closest('[data-action]');
+  if (!target) return;
+  const act = target.dataset.action;
+
+  // Modal arka planına tıklayınca kapat
+  if (act === 'close-modal-bg') {
+    if (ev.target !== target) return;
+    ui.selectedGameId = null;
+    ui.chatOpen = false;
+    ui.netModalOpen = false;
+    ui.shareModalOpen = false;
+    render();
+    return;
+  }
+
+  try {
+    switch (act) {
+      case 'toggle-theme':
+        ui.theme = ui.theme === 'dark' ? 'light' : 'dark';
+        try {
+          localStorage.setItem('ikimiz_theme', ui.theme);
+        } catch (_) {}
+        applyTheme();
+        render();
+        break;
+
+      case 'toggle-mute':
+        sound.toggleMute();
+        render();
+        break;
+
+      case 'pick-avatar':
+        ui.profileAvatar = target.dataset.avatar;
+        saveProfilePrefs();
+        sound.playTap();
+        render();
+        break;
+
+      case 'create-online':
+        await transport.createOnlineRoom({
+          name: ui.profileName || 'Ben',
+          avatar: ui.profileAvatar
+        });
+        sound.playMatch();
+        showToast('Oda kuruldu! Davet linkini sevgiline gönder.');
+        break;
+
+      case 'join-online': {
+        const code = (ui.drafts.joinCode != null ? ui.drafts.joinCode : prefillJoinCode).trim();
+        if (!code) {
+          showToast('Lütfen oda kodunu yaz.');
+          return;
+        }
+        await transport.joinOnlineRoom({
+          code,
+          name: ui.profileName || 'Sevgilim',
+          avatar: ui.profileAvatar
+        });
+        sound.playMatch();
+        break;
+      }
+
+      case 'resume-session': {
+        const ok = await transport.resumeSavedSession();
+        if (!ok) showToast('Önceki oda süresi dolmuş olabilir, yeni oda kurabilirsin.');
+        else showToast('Odana tekrar bağlandın!');
+        break;
+      }
+
+      case 'start-local':
+        transport.startLocalMode({
+          p1Name: ui.profileName || 'Sen',
+          p1Avatar: ui.profileAvatar,
+          p2Name: ui.drafts.p2Name || 'Sevgilim',
+          p2Avatar: ui.profileAvatar === '🐱' ? '🐰' : '🐱',
+          asLinkMode: false
+        });
+        sound.playMatch();
+        break;
+
+      case 'start-link-new':
+        transport.startLocalMode({
+          p1Name: ui.profileName || 'Sen',
+          p1Avatar: ui.profileAvatar,
+          p2Name: ui.drafts.p2Name || 'Sevgilim',
+          p2Avatar: ui.profileAvatar === '🐱' ? '🐰' : '🐱',
+          asLinkMode: true
+        });
+        sound.playMatch();
+        showToast('Sıralı Kod modu hazır! Bir oyun başlatıp kodu gönder.');
+        break;
+
+      case 'import-link-code':
+      case 'import-link-modal': {
+        const raw = act === 'import-link-modal' ? ui.drafts.importCodeModal : ui.drafts.importCode;
+        if (!raw || !raw.trim()) {
+          showToast('Lütfen gelen oyun kodunu veya linkini yapıştır.');
+          return;
+        }
+        await transport.importLinkCode(raw);
+        ui.shareModalOpen = false;
+        ui.drafts.importCode = '';
+        ui.drafts.importCodeModal = '';
+        sound.playMatch();
+        showToast('Kod yüklendi! Sıra sende.');
+        break;
+      }
+
+      case 'install-pwa':
+        if (deferredInstallPrompt) {
+          deferredInstallPrompt.prompt();
+          try {
+            await deferredInstallPrompt.userChoice;
+          } catch (_) {}
+          deferredInstallPrompt = null;
+          ui.canInstallPwa = false;
+          render();
+        }
+        break;
+
+      case 'dismiss-install':
+        ui.installDismissed = true;
+        try {
+          localStorage.setItem('ikimiz_install_dismissed', '1');
+        } catch (_) {}
+        render();
+        break;
+
+      case 'whatsapp-invite': {
+        const url = `${window.location.origin}${window.location.pathname}?oda=${snapshot.state.code}`;
+        const msg = `Hadi İkimiz oynayalım! ❤️\nOda Kodu: ${snapshot.state.code}\n${url}`;
+        window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+        break;
+      }
+
+      case 'share-invite':
+      case 'copy-invite': {
+        const url = `${window.location.origin}${window.location.pathname}?oda=${snapshot.state.code}`;
+        if (act === 'share-invite' && navigator.share) {
+          try {
+            await navigator.share({
+              title: 'İkimiz — Oyun Daveti',
+              text: `Hadi İkimiz oynayalım! Oda Kodu: ${snapshot.state.code}`,
+              url
+            });
+            break;
+          } catch (_) {
+            // Kullanıcı iptal ettiyse veya desteklenmediyse kopyalamaya düş
+          }
+        }
+        copyText(url, 'Davet linki kopyalandı! WhatsApp’tan gönderebilirsin.');
+        break;
+      }
+
+      case 'whatsapp-share-code': {
+        const msg = `Sıra sende! ❤️ Linke dokun ve hamleni yap:\n${ui.generatedShareUrl}`;
+        window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+        break;
+      }
+
+      case 'copy-code':
+        copyText(snapshot.state.code, `Oda kodu kopyalandı: ${snapshot.state.code}`);
+        break;
+
+      case 'leave-room':
+        transport.leaveRoom();
+        break;
+
+      case 'back-to-lobby':
+        await transport.sendAction('BACK_TO_LOBBY');
+        break;
+
+      case 'filter-cat':
+        ui.categoryFilter = target.dataset.cat;
+        render();
+        break;
+
+      case 'open-game-setup': {
+        const gid = target.dataset.gameId;
+        ui.selectedGameId = gid;
+        ui.gameConfig = getDefaultConfig(gid);
+        sound.playTap();
+        render();
+        break;
+      }
+
+      case 'close-game-setup':
+        ui.selectedGameId = null;
+        render();
+        break;
+
+      case 'set-game-opt': {
+        const key = target.dataset.key;
+        let val = target.dataset.val;
+        if (val === 'true') val = true;
+        else if (val === 'false') val = false;
+        else if (/^\d+$/.test(val)) val = Number(val);
+        ui.gameConfig[key] = val;
+        sound.playTap();
+        render();
+        break;
+      }
+
+      case 'confirm-start-game': {
+        const gid = ui.selectedGameId;
+        const cfg = { ...ui.gameConfig };
+        ui.selectedGameId = null;
+        await transport.sendAction('START_GAME', { gameId: gid, config: cfg });
+        sound.playMatch();
+        break;
+      }
+
+      case 'start-tournament':
+        await transport.sendAction('START_TOURNAMENT', {
+          length: ui.tourneyLen,
+          vibe: ui.tourneyVibe
+        });
+        sound.playMatch();
+        break;
+
+      case 'next-tourney':
+        await transport.sendAction('NEXT_TOURNAMENT_GAME');
+        sound.playTap();
+        break;
+
+      case 'rematch':
+        await transport.sendAction('REMATCH');
+        sound.playTap();
+        break;
+
+      case 'toggle-local-player': {
+        const nextPid = snapshot.state.me === 'p1' ? 'p2' : 'p1';
+        maybeLocalSwitchPrompt(nextPid);
+        break;
+      }
+
+      case 'dismiss-curtain':
+        ui.curtainForPlayer = null;
+        render();
+        break;
+
+      case 'send-react':
+        await transport.sendAction('REACT', { emoji: target.dataset.emoji });
+        sound.playTap();
+        break;
+
+      case 'open-chat':
+        ui.chatOpen = true;
+        ui.unreadChat = 0;
+        ui.lastSeenChatCount = (snapshot.state.chat || []).length;
+        render();
+        break;
+
+      case 'close-chat':
+        ui.chatOpen = false;
+        render();
+        break;
+
+      case 'open-net-modal':
+        ui.netModalOpen = true;
+        render();
+        break;
+
+      case 'close-net-modal':
+        ui.netModalOpen = false;
+        render();
+        break;
+
+      case 'force-sync':
+        await transport.syncNow();
+        showToast('Durum eşitlendi!');
+        break;
+
+      case 'open-share-modal':
+        await openShareModalForNext();
+        break;
+
+      case 'close-share-modal':
+        ui.shareModalOpen = false;
+        render();
+        break;
+
+      case 'copy-share-url':
+        copyText(ui.generatedShareUrl, 'Oyun linki kopyalandı! WhatsApp’tan yolla.');
+        break;
+
+      case 'copy-share-raw':
+        copyText(ui.generatedShareRaw, 'Oyun kodu kopyalandı!');
+        break;
+
+      // OYUN HAMLELERİ
+      case 'game-next':
+        await transport.sendAction('GAME_ACTION', { type: 'NEXT' });
+        sound.playTap();
+        break;
+
+      case 'sync-answer-opt':
+        await transport.sendAction('GAME_ACTION', {
+          type: 'ANSWER',
+          index: Number(target.dataset.idx)
+        });
+        sound.playTap();
+        break;
+
+      case 'sync-judge':
+        await transport.sendAction('GAME_ACTION', {
+          type: 'JUDGE',
+          vote: target.dataset.vote
+        });
+        sound.playTap();
+        break;
+
+      case 'knowme-pick':
+        await transport.sendAction('GAME_ACTION', {
+          type: 'PICK',
+          index: Number(target.dataset.idx)
+        });
+        sound.playTap();
+        break;
+
+      case 'wyr-pick': {
+        const val = target.dataset.val;
+        if (snapshot.state.game.config.mode === 'classic') {
+          await transport.sendAction('GAME_ACTION', { type: 'SUBMIT', pick: val });
+        } else {
+          ui.wyrDraft.pick = val;
+          render();
+        }
+        sound.playTap();
+        break;
+      }
+
+      case 'wyr-guess':
+        ui.wyrDraft.guess = target.dataset.val;
+        sound.playTap();
+        render();
+        break;
+
+      case 'wyr-submit':
+        await transport.sendAction('GAME_ACTION', {
+          type: 'SUBMIT',
+          pick: ui.wyrDraft.pick,
+          guess: ui.wyrDraft.guess
+        });
+        sound.playTap();
+        break;
+
+      case 'sw-pass':
+        await transport.sendAction('GAME_ACTION', { type: 'PASS' });
+        break;
+
+      case 'wd-key':
+        await handleWordKey(target.dataset.key);
+        break;
+
+      case 'wd-set-random':
+        await transport.sendAction('GAME_ACTION', { type: 'SET_WORD', random: true });
+        sound.playTap();
+        break;
+
+      case 'draw-color':
+        ui.drawColor = Number(target.dataset.idx);
+        render();
+        break;
+
+      case 'draw-width':
+        ui.drawWidth = Number(target.dataset.w);
+        render();
+        break;
+
+      case 'draw-undo':
+        await transport.sendAction('GAME_ACTION', { type: 'UNDO' });
+        break;
+
+      case 'draw-clear':
+        await transport.sendAction('GAME_ACTION', { type: 'CLEAR' });
+        break;
+
+      case 'draw-hint':
+        await transport.sendAction('GAME_ACTION', { type: 'HINT' });
+        sound.playTap();
+        break;
+
+      case 'draw-pass':
+        await transport.sendAction('GAME_ACTION', { type: 'PASS' });
+        break;
+
+      case 'c4-drop':
+        await transport.sendAction('GAME_ACTION', {
+          type: 'DROP',
+          col: Number(target.dataset.col)
+        });
+        sound.playTap();
+        syncLocalPublicTurn();
+        break;
+
+      case 'xox-mark':
+        await transport.sendAction('GAME_ACTION', {
+          type: 'MARK',
+          cell: Number(target.dataset.cell)
+        });
+        sound.playTap();
+        syncLocalPublicTurn();
+        break;
+
+      case 'uxox-mark':
+        await transport.sendAction('GAME_ACTION', {
+          type: 'MARK',
+          board: Number(target.dataset.board),
+          cell: Number(target.dataset.cell)
+        });
+        sound.playTap();
+        syncLocalPublicTurn();
+        break;
+
+      case 'bs-select-ship':
+        ui.bsSelectedShip = Number(target.dataset.idx);
+        render();
+        break;
+
+      case 'bs-rotate':
+        ui.bsHoriz = !ui.bsHoriz;
+        render();
+        break;
+
+      case 'bs-randomize':
+        ui.bsDraftFleet = generateRandomFleet(snapshot.state.game.config.size);
+        sound.playTap();
+        render();
+        break;
+
+      case 'bs-place':
+        tryPlaceDraftShip(Number(target.dataset.r), Number(target.dataset.c));
+        break;
+
+      case 'bs-confirm':
+        await transport.sendAction('GAME_ACTION', {
+          type: 'SET_FLEET',
+          fleet: ui.bsDraftFleet
+        });
+        sound.playMatch();
+        break;
+
+      case 'bs-fire': {
+        const res = await transport.sendAction('GAME_ACTION', {
+          type: 'FIRE',
+          r: Number(target.dataset.r),
+          c: Number(target.dataset.c)
+        });
+        const ls = res.state && res.state.game && res.state.game.lastShot;
+        if (ls && ls.hit) sound.playHit();
+        else sound.playSplash();
+        break;
+      }
+
+      case 'db-edge':
+        await transport.sendAction('GAME_ACTION', {
+          type: 'EDGE',
+          dir: target.dataset.dir,
+          r: Number(target.dataset.r),
+          c: Number(target.dataset.c)
+        });
+        sound.playTap();
+        syncLocalPublicTurn();
+        break;
+    }
+  } catch (err) {
+    showToast(err.message || 'Bir sorun oluştu.');
+  }
+});
+
+// Fiziksel klavye desteği (Kelime Düellosu için!)
+window.addEventListener('keydown', (ev) => {
+  const activeTag = document.activeElement && document.activeElement.tagName;
+  if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+  const g = snapshot.state && snapshot.state.game;
+  if (!g || g.gameId !== 'wordDuel') return;
+
+  if (ev.key === 'Backspace') {
+    ev.preventDefault();
+    handleWordKey('BACK');
+  } else if (ev.key === 'Enter') {
+    ev.preventDefault();
+    handleWordKey('ENTER');
+  } else if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    handleWordKey(ev.key);
+  }
+});
+
+// İlk açılış
+render();
+checkInitialHashCode();
