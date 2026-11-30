@@ -71,8 +71,8 @@ function renderWelcome(ui, savedSession, prefillJoinCode) {
       <div class="card stack">
         <div class="section-title">Profilin</div>
         <div>
-          <label class="small muted" style="display:block;margin-bottom:6px;">Takma adın</label>
-          <input class="input" type="text" maxlength="18" placeholder="Örn: Berke, Ece..." value="${nameVal}" data-draft="profileName" data-keep-focus="profileName" />
+          <label class="small muted" style="display:block;margin-bottom:6px;">Takma ad veya isim</label>
+          <input class="input" type="text" maxlength="18" placeholder="Takma ad veya isim yazın" value="${nameVal}" data-draft="profileName" data-keep-focus="profileName" />
         </div>
         <div>
           <label class="small muted" style="display:block;margin-bottom:6px;">Simgen</label>
