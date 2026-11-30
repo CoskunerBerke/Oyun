@@ -11,13 +11,19 @@ const {
   renderTopbar,
   renderBottomDock,
   renderChatModal,
+  renderChatMessagesHtml,
   renderNetModal,
   renderShareCodeModal,
   renderPrivacyCurtain
 } = require('./views/overlays');
-const { escHtml, playerLabel } = require('./views/helpers');
+const { escHtml, playerLabel, describePresence } = require('./views/helpers');
 
 const root = document.getElementById('app');
+root.innerHTML = '<div id="app-main"></div><div id="app-chat"></div>';
+const mainLayer = document.getElementById('app-main');
+const chatLayer = document.getElementById('app-chat');
+let chatMounted = false;
+let pointerDownOnBackdrop = false;
 
 let snapshot = {
   mode: 'none',
@@ -58,6 +64,8 @@ const ui = {
   bsSelectedShip: 0,
   bsHoriz: true,
   lastRoundKey: '',
+  lastGameOpenKey: '',
+  rulesOpen: true,
   // Mobil / iOS / Tablet PWA durumu
   canInstallPwa: false,
   isIosBrowser: false,
@@ -165,6 +173,53 @@ function fallbackCopy(text, successMsg) {
   document.body.removeChild(ta);
 }
 
+function updatePresenceDom(pp) {
+  const st = snapshot.state;
+  if (!st || snapshot.mode !== 'online') return;
+  const otherPid = st.me === 'p1' ? 'p2' : 'p1';
+  const partner = st.players[otherPid];
+  if (!partner) return;
+  const info = describePresence(pp, partner.online);
+
+  const containers = root.querySelectorAll(
+    '[data-presence-lobby], [data-presence-game], [data-presence-chat]'
+  );
+  containers.forEach((box) => {
+    const dot = box.querySelector('.presence-dot');
+    const txt = box.querySelector('[data-presence-text]');
+    if (dot) dot.className = `presence-dot ${info.cls}`;
+    if (txt) txt.textContent = info.text;
+  });
+}
+
+function syncChatLayer() {
+  const { mode, state } = snapshot;
+  if (!ui.chatOpen || !state) {
+    if (chatMounted) {
+      chatLayer.innerHTML = '';
+      chatMounted = false;
+    }
+    return;
+  }
+
+  if (!chatMounted) {
+    chatLayer.innerHTML = renderChatModal(state, mode, ui);
+    chatMounted = true;
+    const scroll = document.getElementById('chat-scroll');
+    if (scroll) scroll.scrollTop = scroll.scrollHeight;
+    return;
+  }
+
+  // Sohbet zaten açıksa SADECE mesaj listesini güncelle — input ve mobil klavye asla kapanmasın!
+  const scroll = document.getElementById('chat-scroll');
+  if (scroll) {
+    const nearBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 90;
+    scroll.innerHTML = renderChatMessagesHtml(state);
+    if (nearBottom) scroll.scrollTop = scroll.scrollHeight;
+  }
+  updatePresenceDom(state.partnerPresence);
+}
+
 const transport = createTransport((next) => {
   const prevState = snapshot.state;
   snapshot = next;
@@ -202,8 +257,15 @@ const transport = createTransport((next) => {
       }
     }
 
-    // Tur veya oyun değiştiyse geçici taslakları sıfırla
+    // Yeni bir oyun başladığında her iki oyuncuya da "Nasıl Oynanır?" rehberini açık göster
     const g = st.game;
+    const gameOpenKey = g ? `${g.gameId}:${st.tournament ? st.tournament.index : 0}` : '';
+    if (gameOpenKey !== ui.lastGameOpenKey) {
+      ui.lastGameOpenKey = gameOpenKey;
+      if (g) ui.rulesOpen = true;
+    }
+
+    // Tur veya oyun değiştiyse geçici taslakları sıfırla
     const roundKey = g
       ? `${g.gameId}:${g.roundIndex || g.round || 0}:${g.phase || ''}:${st.me}`
       : 'lobby';
@@ -232,6 +294,7 @@ const transport = createTransport((next) => {
     ui.unreadChat = 0;
     ui.lastSeenChatCount = 0;
     ui.selectedGameId = null;
+    ui.lastGameOpenKey = '';
   }
 
   if (drawingActive) {
@@ -239,6 +302,9 @@ const transport = createTransport((next) => {
   } else {
     render();
   }
+}, (partnerPresence) => {
+  // Sadece aktiflik değiştiğinde tüm sayfayı yeniden çizme — sadece göstergeyi güncelle!
+  updatePresenceDom(partnerPresence);
 });
 
 // URL'den otomatik oda kodu (?oda=XXXX) veya Sıralı Kod (#kod=...) oku
@@ -259,12 +325,12 @@ async function checkInitialHashCode() {
 }
 
 function render() {
-  // Aktif odak ve imleci koru (canlı SSE güncellemesinde yazı bölünmesin!)
+  // Aktif odak ve imleci koru (yalnızca mainLayer içindekiler — sohbet zaten bağımsız katmanda!)
   let focusedKey = null;
   let selStart = null;
   let selEnd = null;
   const active = document.activeElement;
-  if (active && active.dataset && active.dataset.keepFocus) {
+  if (active && mainLayer.contains(active) && active.dataset && active.dataset.keepFocus) {
     focusedKey = active.dataset.keepFocus;
     try {
       selStart = active.selectionStart;
@@ -292,7 +358,7 @@ function render() {
 
   const toastHtml = ui.toastText ? `<div class="toast">${escHtml(ui.toastText)}</div>` : '';
 
-  root.innerHTML = `
+  mainLayer.innerHTML = `
     <div class="app-shell">
       ${renderTopbar({ mode, state, net, theme: ui.theme, muted: sound.isMuted() })}
       <main class="main-container">
@@ -300,7 +366,6 @@ function render() {
       </main>
       ${renderBottomDock({ mode, state, unreadChat: ui.unreadChat })}
     </div>
-    ${renderChatModal(state, ui)}
     ${renderNetModal({ mode, state, net, ui })}
     ${renderShareCodeModal(state, ui)}
     ${renderPrivacyCurtain(state, ui)}
@@ -308,9 +373,12 @@ function render() {
     ${toastHtml}
   `;
 
+  // Bağımsız sohbet katmanını güncelle (açıksa input ve klavyeye hiç dokunmaz!)
+  syncChatLayer();
+
   // Odak geri yükle
   if (focusedKey) {
-    const el = root.querySelector(`[data-keep-focus="${focusedKey}"]`);
+    const el = mainLayer.querySelector(`[data-keep-focus="${focusedKey}"]`);
     if (el) {
       el.focus();
       if (selStart != null && el.setSelectionRange) {
@@ -320,10 +388,6 @@ function render() {
       }
     }
   }
-
-  // Sohbet en alta kaydır
-  const chatScroll = document.getElementById('chat-scroll');
-  if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
 
   // Çiz & Tahmin Et tuvalini çiz ve olayları bağla
   if (state && state.game && state.game.gameId === 'drawGuess') {
@@ -382,6 +446,7 @@ function setupDrawCanvas(game) {
     ev.preventDefault();
     canvas.setPointerCapture(ev.pointerId);
     drawingActive = true;
+    transport.setDrawing(true);
     const [x, y] = toVirtualCoords(ev);
     currentDrawPoints = [x, y];
     ctx.strokeStyle = game.palette[ui.drawColor] || '#231F20';
@@ -414,6 +479,7 @@ function setupDrawCanvas(game) {
   const finishStroke = async () => {
     if (!drawingActive) return;
     drawingActive = false;
+    transport.setDrawing(false);
     const stroke = {
       c: ui.drawColor,
       w: ui.drawWidth,
@@ -557,6 +623,20 @@ async function openShareModalForNext() {
 }
 
 // GLOBAL OLAY YÖNETİCİLERİ
+root.addEventListener('pointerdown', (ev) => {
+  // Sadece doğrudan arka plana dokunulup bırakılırsa modal kapansın (yanlışlıkla sohbet kapanmasın!)
+  pointerDownOnBackdrop = Boolean(
+    ev.target && ev.target.dataset && ev.target.dataset.action === 'close-modal-bg'
+  );
+});
+
+root.addEventListener('mousedown', (ev) => {
+  // Masaüstünde Gönder butonuna basınca input odağının düşmesini engelle (iOS touch submit'i etkilemez)
+  if (ev.target && ev.target.closest && ev.target.closest('[data-keep-chat]')) {
+    ev.preventDefault();
+  }
+});
+
 root.addEventListener('input', (ev) => {
   const el = ev.target;
   const draftKey = el.dataset && el.dataset.draft;
@@ -566,6 +646,9 @@ root.addEventListener('input', (ev) => {
     saveProfilePrefs();
   } else {
     ui.drafts[draftKey] = el.value;
+    if (['chatText', 'swClue', 'swGuess', 'drawGuess', 'syncFree'].includes(draftKey)) {
+      transport.setTyping();
+    }
   }
 });
 
@@ -587,11 +670,18 @@ root.addEventListener('submit', async (ev) => {
 
   try {
     if (formId === 'chat-form') {
-      const text = (ui.drafts.chatText || '').trim();
+      const chatInput = document.getElementById('chat-input');
+      const text = ((chatInput ? chatInput.value : ui.drafts.chatText) || '').trim();
       if (!text) return;
       ui.drafts.chatText = '';
+      if (chatInput) {
+        chatInput.value = '';
+        chatInput.focus();
+      }
       await transport.sendAction('CHAT', { text });
       sound.playTap();
+      const scroll = document.getElementById('chat-scroll');
+      if (scroll) scroll.scrollTop = scroll.scrollHeight;
     } else if (formId === 'sync-free-form') {
       const text = (ui.drafts.syncFree || '').trim();
       if (!text) return;
@@ -634,9 +724,10 @@ root.addEventListener('click', async (ev) => {
   if (!target) return;
   const act = target.dataset.action;
 
-  // Modal arka planına tıklayınca kapat
+  // Modal arka planına gerçekten kasıtlı tıklanınca kapat
   if (act === 'close-modal-bg') {
-    if (ev.target !== target) return;
+    if (ev.target !== target || !pointerDownOnBackdrop) return;
+    pointerDownOnBackdrop = false;
     ui.selectedGameId = null;
     ui.chatOpen = false;
     ui.netModalOpen = false;
@@ -874,6 +965,18 @@ root.addEventListener('click', async (ev) => {
       case 'send-react':
         await transport.sendAction('REACT', { emoji: target.dataset.emoji });
         sound.playTap();
+        break;
+
+      case 'toggle-rules':
+        ui.rulesOpen = !ui.rulesOpen;
+        sound.playTap();
+        render();
+        break;
+
+      case 'dismiss-rules':
+        ui.rulesOpen = false;
+        sound.playTap();
+        render();
         break;
 
       case 'open-chat':

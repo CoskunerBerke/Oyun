@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { URL } = require('url');
 
 const roomEngine = require('../src/shared/roomEngine');
+const { computePartnerPresence } = require('../src/shared/roomStore');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const DATA_DIR = path.join(__dirname, '..', 'data');
@@ -42,9 +43,43 @@ function generateRoomCode(existingRooms) {
 function createAppServer(options = {}) {
   const persist = options.persist !== false;
   const rooms = new Map();
+  const presenceMap = new Map(); // `${code}:${pid}` -> { s, ts, actTs }
   const sseClients = new Map(); // roomCode -> Set<{ res, playerId }>
   const staticCache = new Map();
   let saveTimer = null;
+
+  function setLocalPresence(code, pid, act) {
+    if (!['a', 't', 'd', 'v', 'h'].includes(act)) return;
+    const now = Date.now();
+    const key = `${code}:${pid}`;
+    const prev = presenceMap.get(key);
+    const actTs = act === 'v' || act === 'h' ? (prev && prev.actTs) || now : now;
+    presenceMap.set(key, { s: act, ts: now, actTs });
+  }
+
+  function getPartnerPresence(room, pid) {
+    const otherPid = pid === 'p1' ? 'p2' : 'p1';
+    const otherPlayer = room.players[otherPid];
+    if (!otherPlayer) return null;
+    return computePartnerPresence(presenceMap.get(`${room.code}:${otherPid}`), otherPlayer.lastSeen);
+  }
+
+  function broadcastPresence(room, changedPid) {
+    const clients = sseClients.get(room.code);
+    if (!clients || clients.size === 0) return;
+    const targetPid = changedPid === 'p1' ? 'p2' : 'p1';
+    const pp = getPartnerPresence(room, targetPid);
+    if (!pp) return;
+    const payload = `event: presence\ndata: ${JSON.stringify(pp)}\n\n`;
+    for (const client of clients) {
+      if (client.playerId !== targetPid) continue;
+      try {
+        client.res.write(payload);
+      } catch (_) {
+        clients.delete(client);
+      }
+    }
+  }
 
   // Sunucu başlarken kayıtlı odaları yükle
   if (persist) {
@@ -107,9 +142,10 @@ function createAppServer(options = {}) {
     for (const client of clients) {
       try {
         if (!viewsByPlayer[client.playerId]) {
-          viewsByPlayer[client.playerId] = JSON.stringify(
-            roomEngine.getPublicView(room, client.playerId)
-          );
+          viewsByPlayer[client.playerId] = JSON.stringify({
+            ...roomEngine.getPublicView(room, client.playerId),
+            partnerPresence: getPartnerPresence(room, client.playerId)
+          });
         }
         const payload = `id: ${room.version}\nevent: state\ndata: ${viewsByPlayer[client.playerId]}\n\n`;
         client.res.write(payload);
@@ -301,16 +337,38 @@ function createAppServer(options = {}) {
             sendJson(req, res, 409, { error: result.error });
             return;
           }
+          setLocalPresence(code, result.playerId, 'a');
           scheduleSave();
           broadcastRoom(room);
           sendJson(req, res, 200, {
             code: room.code,
             playerId: result.playerId,
             token: result.token,
-            state: roomEngine.getPublicView(room, result.playerId)
+            state: {
+              ...roomEngine.getPublicView(room, result.playerId),
+              partnerPresence: getPartnerPresence(room, result.playerId)
+            }
           });
         } catch (_) {
           sendJson(req, res, 400, { error: 'Katılım bilgisi okunamadı.' });
+        }
+        return;
+      }
+
+      // Hızlı aktiflik / ekran kilidi bildirimi
+      if (sub === 'presence' && req.method === 'POST') {
+        try {
+          const body = await readJsonBody(req);
+          if (!authenticatePlayer(room, body.playerId, body.token)) {
+            sendJson(req, res, 401, { error: 'Oturum doğrulanamadı.' });
+            return;
+          }
+          setLocalPresence(code, body.playerId, body.act || 'a');
+          broadcastPresence(room, body.playerId);
+          res.writeHead(204, { 'Cache-Control': 'no-store' });
+          res.end();
+        } catch (_) {
+          sendJson(req, res, 400, { error: 'Geçersiz istek.' });
         }
         return;
       }
@@ -320,6 +378,8 @@ function createAppServer(options = {}) {
         const pid = parsedUrl.searchParams.get('pid');
         const token = parsedUrl.searchParams.get('token');
         const since = Number(parsedUrl.searchParams.get('since') || -1);
+        const act = parsedUrl.searchParams.get('act');
+        const ps = parsedUrl.searchParams.get('ps') || '';
 
         if (!authenticatePlayer(room, pid, token)) {
           sendJson(req, res, 401, { error: 'Oturum doğrulanamadı.' });
@@ -327,12 +387,24 @@ function createAppServer(options = {}) {
         }
 
         room.players[pid].lastSeen = Date.now();
+        if (act) {
+          setLocalPresence(code, pid, act);
+          broadcastPresence(room, pid);
+        }
+        const partnerPresence = getPartnerPresence(room, pid);
         if (since === room.version) {
-          res.writeHead(304, { 'Cache-Control': 'no-store' });
-          res.end();
+          if (!partnerPresence || !ps || ps === partnerPresence.sig) {
+            res.writeHead(304, { 'Cache-Control': 'no-store' });
+            res.end();
+            return;
+          }
+          sendJson(req, res, 200, { presenceOnly: true, partnerPresence });
           return;
         }
-        sendJson(req, res, 200, roomEngine.getPublicView(room, pid));
+        sendJson(req, res, 200, {
+          ...roomEngine.getPublicView(room, pid),
+          partnerPresence
+        });
         return;
       }
 
@@ -356,6 +428,7 @@ function createAppServer(options = {}) {
 
         room.players[pid].lastSeen = Date.now();
         room.players[pid].online = true;
+        setLocalPresence(code, pid, 'a');
 
         const client = { res, playerId: pid };
         const clients = getRoomClients(code);
@@ -363,7 +436,10 @@ function createAppServer(options = {}) {
 
         // Hemen güncel durumu gönder (eğer istemci gerideyse)
         if (since !== room.version) {
-          const initial = JSON.stringify(roomEngine.getPublicView(room, pid));
+          const initial = JSON.stringify({
+            ...roomEngine.getPublicView(room, pid),
+            partnerPresence: getPartnerPresence(room, pid)
+          });
           res.write(`id: ${room.version}\nevent: state\ndata: ${initial}\n\n`);
         } else {
           res.write(`:synced\n\n`);
@@ -379,6 +455,8 @@ function createAppServer(options = {}) {
           if (!stillConnected && room.players[pid]) {
             room.players[pid].online = false;
             room.players[pid].lastSeen = Date.now();
+            setLocalPresence(code, pid, 'h');
+            broadcastPresence(room, pid);
             broadcastRoom(room);
           }
         });

@@ -29,6 +29,13 @@ test('İçerik havuzu bütünlüğü', () => {
     assert.equal(turkish.isValidTurkishLetters(w), true, `Geçersiz harf: ${w}`);
   }
   assert.equal(games.GAME_LIST.length, 10);
+  for (const mod of games.GAME_LIST) {
+    assert.ok(mod.meta.howToPlay && mod.meta.howToPlay.goal, `Amaç eksik: ${mod.meta.id}`);
+    assert.ok(
+      Array.isArray(mod.meta.howToPlay.steps) && mod.meta.howToPlay.steps.length >= 3,
+      `Nasıl oynanır adımları eksik: ${mod.meta.id}`
+    );
+  }
 });
 
 test('1. Aynı Kafada mıyız: gizlilik, eşleşme ve seri puanı', () => {

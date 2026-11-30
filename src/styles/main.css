@@ -1279,6 +1279,73 @@ button {
   border-left: 4px solid var(--p1);
 }
 
+/* Canlı Aktiflik (Presence) Göstergesi */
+.presence-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  max-width: 100%;
+}
+
+.presence-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #8B837D;
+}
+
+.presence-dot.active {
+  background: #1FA968;
+  box-shadow: 0 0 0 0 rgba(31, 169, 104, 0.55);
+  animation: presPulse 1.6s ease-out infinite;
+}
+
+.presence-dot.viewing { background: var(--ok); }
+.presence-dot.away { background: var(--coop); }
+.presence-dot.offline { background: #9C948D; }
+
+@keyframes presPulse {
+  0% { box-shadow: 0 0 0 0 rgba(31, 169, 104, 0.55); }
+  70% { box-shadow: 0 0 0 7px rgba(31, 169, 104, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(31, 169, 104, 0); }
+}
+
+/* Oyun İçi "Nasıl Oynanır?" Rehber Kutusu */
+.rules-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-left: 4px solid var(--p2);
+  border-radius: 14px;
+  padding: 14px 16px;
+}
+
+.rules-goal {
+  font-weight: 700;
+  font-size: 0.92rem;
+  margin-bottom: 8px;
+}
+
+.rules-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.88rem;
+  color: var(--text);
+}
+
+.rules-steps li {
+  line-height: 1.45;
+}
+
 /* Küçük iPhone ekranları (iPhone SE, 12 mini, 13 mini: <= 390px) */
 @media (max-width: 390px) {
   .tr-kb-row { gap: 3px; }

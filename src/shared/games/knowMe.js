@@ -11,6 +11,15 @@ const meta = {
   tagline: 'Sırayla birbirinizin gerçek cevabını tahmin edin',
   desc: 'Her tur biriniz kendi cevabını gizlice işaretler, diğeriniz onu ne kadar tanıdığını kanıtlar.',
   avgTime: '4-6 dk',
+  howToPlay: {
+    goal: 'Sevgilinin soruya vereceği gerçek cevabı doğru tahmin ederek en çok isabeti yakalamak.',
+    steps: [
+      'Her tur soru birinizin hakkında olur (üstteki şeritte kimin hakkında olduğu yazar).',
+      'Soru SENİN hakkındaysa kendin için doğru olan şıkkı gizlice işaretle.',
+      'Soru SEVGİLİN hakkındaysa, onun hangi şıkkı seçeceğini tahmin edip işaretle.',
+      'İkiniz de seçince cevaplar aynı anda açılır; tahmin doğruysa tahminci 1 puan alır ve sonraki tur roller değişir!'
+    ]
+  },
   options: [
     {
       key: 'category',

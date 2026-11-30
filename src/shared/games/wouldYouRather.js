@@ -11,6 +11,15 @@ const meta = {
   tagline: 'İkilemler, kahkahalar ve çifte tahmin',
   desc: 'Tatlı ve absürt ikilemlerden kendi seçimini yap; Çifte Tahmin modunda sevgilinin ne seçeceğini de tahmin et.',
   avgTime: '3-5 dk',
+  howToPlay: {
+    goal: 'İkilemler arasında tercih yapıp hem ortak kararları hem de birbirinizin seçimini bilmek.',
+    steps: [
+      'Ekranda A ve B olmak üzere iki eğlenceli/zor seçenek görünür.',
+      'Önce kendi tercihini (A veya B) seç.',
+      'Çifte Tahmin modundaysan alttan "Sence sevgilin hangisini seçer?" kısmını da işaretleyip "Seçimimi Kilitle" butonuna bas.',
+      'İkiniz de kilitlediğinde seçimler aynı anda açılır; aynı şıkkı seçmek +15 uyum puanı, sevgilinin seçimini bilmek +10 tahmin puanı verir.'
+    ]
+  },
   options: [
     {
       key: 'mode',

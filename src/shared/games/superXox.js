@@ -8,6 +8,15 @@ const meta = {
   tagline: 'Klasik 3×3, geniş 5×5 veya efsane 9×9 Süper XOX',
   desc: 'Süper XOX modunda oynadığın kare, sevgilinin hangi küçük tahtada oynayacağını belirler! Basit kural, derin zevk.',
   avgTime: '2-6 dk',
+  howToPlay: {
+    goal: 'Klasik 3×3’te 3’lü, Geniş 5×5’te 4’lü, Süper 9×9’da ise büyük tahtada 3 küçük kutuyu yan yana kazanmak.',
+    steps: [
+      '1. Oyuncu X, 2. Oyuncu O ile sırayla birer boş kareye dokunur.',
+      'Süper 9×9 modunda 9 tane küçük 3×3 tahta vardır. Küçük bir tahtada 3’lü yapan o büyük bölgeyi tamamen kazanır.',
+      'Önemli kural: Küçük tahtanın HANGİ köşesine/ortasına oynarsan (örneğin sağ üst), sevgilin bir sonraki hamleyi büyük tahtanın o yönündeki (sarı çerçeveli) küçük tahtasında yapmak zorundadır!',
+      'Eğer yönlendirilen küçük tahta zaten kapanmışsa, sıradaki oyuncu istediği açık küçük tahtaya serbestçe oynayabilir.'
+    ]
+  },
   options: [
     {
       key: 'variant',

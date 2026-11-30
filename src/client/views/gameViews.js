@@ -1,7 +1,7 @@
 'use strict';
 
 const { getGame } = require('../../shared/games');
-const { escHtml, playerLabel, playerName } = require('./helpers');
+const { escHtml, playerLabel, playerName, describePresence } = require('./helpers');
 
 const TR_KB_ROWS = [
   ['E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', 'Ğ', 'Ü'],
@@ -72,6 +72,38 @@ function renderGameShell(state, mode, ui) {
       ? `<span class="badge-chip">Aktif: ${escHtml(playerLabel(state, state.me))}</span>`
       : '';
 
+  let presencePill = '';
+  if (mode === 'online' && state.players[otherPid]) {
+    const pInfo = describePresence(state.partnerPresence, state.players[otherPid].online);
+    presencePill = `
+      <span class="presence-pill" data-presence-game>
+        <span class="presence-dot ${pInfo.cls}"></span>
+        <span>${escHtml(playerName(state, otherPid))}: <span data-presence-text>${escHtml(pInfo.text)}</span></span>
+      </span>`;
+  }
+
+  const howTo = mod && mod.meta && mod.meta.howToPlay;
+  const rulesBtn = howTo
+    ? `<button type="button" class="btn btn-soft btn-sm" data-action="toggle-rules">${
+        ui.rulesOpen ? 'Kuralları Gizle' : '? Nasıl Oynanır'
+      }</button>`
+    : '';
+
+  const rulesCard =
+    howTo && ui.rulesOpen && !g.finished
+      ? `
+      <div class="rules-box">
+        <div class="row-between" style="margin-bottom:6px;">
+          <div class="section-title" style="margin:0;">📖 ${escHtml(title)} — Nasıl Oynanır?</div>
+          <button type="button" class="btn btn-outline btn-sm" data-action="dismiss-rules">Anladım, Gizle</button>
+        </div>
+        <div class="rules-goal">🎯 Amaç: ${escHtml(howTo.goal)}</div>
+        <ol class="rules-steps">
+          ${howTo.steps.map((s) => `<li>${escHtml(s)}</li>`).join('')}
+        </ol>
+      </div>`
+      : '';
+
   let handoffBanner = '';
   if (!g.finished && isWaitingOnOther(state)) {
     if (mode === 'local') {
@@ -132,10 +164,13 @@ function renderGameShell(state, mode, ui) {
           <div class="h2" style="margin:0;">${escHtml(title)}</div>
         </div>
         <div class="row" style="gap:6px;">
+          ${presencePill}
           ${tourneyPill}
           ${localBanner}
+          ${rulesBtn}
         </div>
       </div>
+      ${rulesCard}
       ${renderGameFinishedBanner(state)}
       ${handoffBanner}
       ${body}

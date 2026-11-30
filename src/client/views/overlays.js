@@ -1,7 +1,7 @@
 'use strict';
 
 const { QUICK_REACTIONS } = require('../../shared/content');
-const { escHtml, formatBytes, playerLabel } = require('./helpers');
+const { escHtml, formatBytes, playerLabel, playerName, describePresence } = require('./helpers');
 
 function renderTopbar({ mode, state, net, theme, muted }) {
   const totalBytes = (net.bytesSent || 0) + (net.bytesReceived || 0);
@@ -88,9 +88,13 @@ function renderBottomDock({ mode, state, unreadChat }) {
   `;
 }
 
-function renderChatModal(state, ui) {
-  if (!ui.chatOpen || !state) return '';
-  const msgs = (state.chat || [])
+function renderChatMessagesHtml(state) {
+  if (!state) return '';
+  const list = state.chat || [];
+  if (!list.length) {
+    return '<div class="muted small" style="text-align:center;padding:24px 0;">Henüz mesaj yok. Bir merhaba bırak!</div>';
+  }
+  return list
     .map((m) => {
       const mine = m.from === state.me;
       return `
@@ -103,22 +107,38 @@ function renderChatModal(state, ui) {
       `;
     })
     .join('');
+}
+
+function renderChatModal(state, mode, ui) {
+  if (!ui.chatOpen || !state) return '';
+  const otherPid = state.me === 'p1' ? 'p2' : 'p1';
+  const partner = state.players[otherPid];
+  let statusSub = 'Ultra hafif sohbet';
+  if (mode === 'online' && partner) {
+    const info = describePresence(state.partnerPresence, partner.online);
+    statusSub = `<span data-presence-chat><span class="presence-dot ${info.cls}" style="display:inline-block;margin-right:5px;vertical-align:middle;"></span>${escHtml(
+      playerName(state, otherPid)
+    )}: <span data-presence-text>${escHtml(info.text)}</span></span>`;
+  }
 
   return `
     <div class="modal-backdrop" data-action="close-modal-bg">
       <div class="modal-card">
         <div class="row-between">
-          <div class="h3">Mini Sohbet (Ultra Hafif)</div>
-          <button type="button" class="icon-btn" data-action="close-chat">✕</button>
+          <div>
+            <div class="h3" style="margin:0;">Mini Sohbet</div>
+            <div class="small muted">${statusSub}</div>
+          </div>
+          <button type="button" class="icon-btn" data-action="close-chat" aria-label="Sohbeti Kapat">✕</button>
         </div>
         <div class="chat-messages" id="chat-scroll">
-          ${msgs || '<div class="muted small" style="text-align:center;padding:24px 0;">Henüz mesaj yok. Bir merhaba bırak!</div>'}
+          ${renderChatMessagesHtml(state)}
         </div>
         <form class="row" data-form="chat-form" style="flex-wrap:nowrap;">
-          <input class="input" style="flex:1;" type="text" maxlength="160" placeholder="Kısa mesaj yaz..." value="${escHtml(
+          <input id="chat-input" class="input" style="flex:1;" type="text" maxlength="160" autocomplete="off" placeholder="Kısa mesaj yaz..." value="${escHtml(
             ui.drafts.chatText || ''
           )}" data-draft="chatText" data-keep-focus="chatText" />
-          <button type="submit" class="btn btn-primary btn-sm">Gönder</button>
+          <button type="submit" class="btn btn-primary btn-sm" data-keep-chat="1">Gönder</button>
         </form>
       </div>
     </div>
@@ -260,6 +280,7 @@ module.exports = {
   renderTopbar,
   renderBottomDock,
   renderChatModal,
+  renderChatMessagesHtml,
   renderNetModal,
   renderShareCodeModal,
   renderPrivacyCurtain

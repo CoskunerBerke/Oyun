@@ -11,6 +11,15 @@ const meta = {
   tagline: 'Ultra hafif vektör çizimle kelimeyi anlat',
   desc: 'Video ya da resim göndermeden, sadece minik çizgi koordinatlarıyla (~150 bayt!) çiz ve tahmin et. Zayıf internette bile yağ gibi akar.',
   avgTime: '4-6 dk',
+  howToPlay: {
+    goal: 'Biri parmağıyla veya fareyle gizli kelimeyi çizerken diğerinin çizimden kelimeyi bilmesi.',
+    steps: [
+      'Çizen oyuncu ekranın üstünde kendi gizli kelimesini görür; 6 renk ve 3 fırça kalınlığıyla beyaz tuvale çizer.',
+      'Parmağını her kaldırdığında çizgin anında sevgilinin ekranında belirir (sadece birkaç bayt internet harcar!).',
+      'Tahmin eden oyuncu çizimi izleyerek alttaki kutudan istediği kadar tahmin yazabilir.',
+      'Zorlanırsa çizen oyuncu "Harf Aç" ile bir harf ipucu açabilir; kelime bilinince roller değişir!'
+    ]
+  },
   options: [
     {
       key: 'deck',

@@ -154,4 +154,37 @@ test('Vercel serverless handler + Upstash Redis REST (farklı örnekler arası p
   ).then((r) => r.json());
   assert.equal(finalState.game.phase, 'reveal');
   assert.equal(finalState.game.coopScore, 20);
+
+  // 7. Canlı aktiflik / yazıyor / arka planda algılama (Redis üzerinden farklı örnekler arası!)
+  const presResp = await fetch(`${urlB}/api/handler?__path=rooms/${created.code}/presence`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ playerId: 'p2', token: joined.token, act: 't' })
+  });
+  assert.equal(presResp.status, 204);
+
+  // p1 aynı sürümde sorgular -> sadece presence değiştiği için 70 baytlık presenceOnly delta gelmeli!
+  const delta = await fetch(
+    `${urlA}/api/handler?__path=rooms/${created.code}/state&pid=p1&token=${created.token}&since=${finalState.version}&ps=init`
+  ).then((r) => r.json());
+  assert.equal(delta.presenceOnly, true);
+  assert.equal(delta.partnerPresence.state, 'typing');
+
+  // Aynı sig ile tekrar sorulursa 304 Not Modified (0 bayt!) dönmeli
+  const samePres304 = await fetch(
+    `${urlA}/api/handler?__path=rooms/${created.code}/state&pid=p1&token=${created.token}&since=${finalState.version}&ps=${encodeURIComponent(delta.partnerPresence.sig)}`
+  );
+  assert.equal(samePres304.status, 304);
+
+  // p2 ekranı kilitler / başka uygulamaya geçer ('h') -> p1 'away' görmeli
+  await fetch(`${urlB}/api/handler?__path=rooms/${created.code}/presence`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ playerId: 'p2', token: joined.token, act: 'h' })
+  });
+  const awayDelta = await fetch(
+    `${urlA}/api/handler?__path=rooms/${created.code}/state&pid=p1&token=${created.token}&since=${finalState.version}&ps=${encodeURIComponent(delta.partnerPresence.sig)}`
+  ).then((r) => r.json());
+  assert.equal(awayDelta.presenceOnly, true);
+  assert.equal(awayDelta.partnerPresence.state, 'away');
 });

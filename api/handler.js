@@ -13,7 +13,7 @@ const zlib = require('zlib');
 const { URL } = require('url');
 
 const roomEngine = require('../src/shared/roomEngine');
-const { createRoomStore } = require('../src/shared/roomStore');
+const { createRoomStore, computePartnerPresence } = require('../src/shared/roomStore');
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -138,13 +138,17 @@ function createVercelHandler(customStore) {
           hostAvatar: body.avatar
         });
         await store.setRoom(room);
+        await store.setPresence(code, playerId, 'a');
         sendJson(req, res, 201, {
           code,
           playerId,
           token,
           transport: 'poll',
           storage: store.type,
-          state: roomEngine.getPublicView(room, playerId)
+          state: {
+            ...roomEngine.getPublicView(room, playerId),
+            partnerPresence: null
+          }
         });
         return;
       }
@@ -173,22 +177,53 @@ function createVercelHandler(customStore) {
             sendJson(req, res, outcome.status, { error: outcome.error });
             return;
           }
+          const myPid = outcome.result.playerId;
+          const otherPid = myPid === 'p1' ? 'p2' : 'p1';
+          await store.setPresence(code, myPid, 'a');
+          const otherRec = outcome.room.players[otherPid]
+            ? await store.getPresence(code, otherPid)
+            : null;
+          const partnerPresence = outcome.room.players[otherPid]
+            ? computePartnerPresence(otherRec, outcome.room.players[otherPid].lastSeen)
+            : null;
+
           sendJson(req, res, 200, {
             code: outcome.room.code,
-            playerId: outcome.result.playerId,
+            playerId: myPid,
             token: outcome.result.token,
             transport: 'poll',
             storage: store.type,
-            state: roomEngine.getPublicView(outcome.room, outcome.result.playerId)
+            state: {
+              ...roomEngine.getPublicView(outcome.room, myPid),
+              partnerPresence
+            }
           });
           return;
         }
 
-        // Durum sorgula (değişmediyse 304 Not Modified — 0 bayt gövde!)
+        // Hızlı aktiflik / ekran kilidi bildirimi (keepalive beacon için ~40 bayt)
+        if (sub === 'presence' && method === 'POST') {
+          const body = await readJsonBody(req);
+          const { playerId, token, act } = body;
+          const room = await store.getRoom(code);
+          if (!room || !authenticatePlayer(room, playerId, token)) {
+            sendJson(req, res, 401, { error: 'Oturum doğrulanamadı.' });
+            return;
+          }
+          await store.setPresence(code, playerId, act || 'a');
+          res.writeHead(204, { 'Cache-Control': 'no-store' });
+          res.end();
+          return;
+        }
+
+        // Durum + canlı aktiflik sorgula (değişmediyse 304 — 0 bayt gövde!)
         if (sub === 'state' && method === 'GET') {
           const pid = searchParams.get('pid');
           const token = searchParams.get('token');
           const since = Number(searchParams.get('since') || -1);
+          const act = searchParams.get('act');
+          const pw = searchParams.get('pw'); // '1' ise presence yaz
+          const ps = searchParams.get('ps') || '';
 
           const room = await store.getRoom(code);
           if (!room) {
@@ -199,12 +234,33 @@ function createVercelHandler(customStore) {
             sendJson(req, res, 401, { error: 'Oturum doğrulanamadı.' });
             return;
           }
+
+          if (act && (pw === '1' || act === 'h' || act === 't' || act === 'd')) {
+            await store.setPresence(code, pid, act);
+          }
+
+          const otherPid = pid === 'p1' ? 'p2' : 'p1';
+          const otherPlayer = room.players[otherPid];
+          let partnerPresence = null;
+          if (otherPlayer) {
+            const otherRec = await store.getPresence(code, otherPid);
+            partnerPresence = computePartnerPresence(otherRec, otherPlayer.lastSeen);
+          }
+
           if (since === room.version) {
-            res.writeHead(304, { 'Cache-Control': 'no-store' });
-            res.end();
+            if (!partnerPresence || !ps || ps === partnerPresence.sig) {
+              res.writeHead(304, { 'Cache-Control': 'no-store' });
+              res.end();
+              return;
+            }
+            // Sadece partner aktiflik durumu değiştiyse ~70 baytlık minik delta yolla!
+            sendJson(req, res, 200, { presenceOnly: true, partnerPresence });
             return;
           }
-          sendJson(req, res, 200, roomEngine.getPublicView(room, pid));
+          sendJson(req, res, 200, {
+            ...roomEngine.getPublicView(room, pid),
+            partnerPresence
+          });
           return;
         }
 
@@ -246,10 +302,20 @@ function createVercelHandler(customStore) {
             return;
           }
 
+          await store.setPresence(code, playerId, 'a');
+          const otherPid = playerId === 'p1' ? 'p2' : 'p1';
+          const otherPlayer = outcome.room.players[otherPid];
+          const partnerPresence = otherPlayer
+            ? computePartnerPresence(await store.getPresence(code, otherPid), otherPlayer.lastSeen)
+            : null;
+
           sendJson(req, res, 200, {
             ok: true,
             duplicate: outcome.duplicate,
-            state: roomEngine.getPublicView(outcome.room, playerId)
+            state: {
+              ...roomEngine.getPublicView(outcome.room, playerId),
+              partnerPresence
+            }
           });
           return;
         }

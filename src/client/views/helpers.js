@@ -33,10 +33,48 @@ function badgeLabel(type) {
   return 'Karma';
 }
 
+function formatAgo(ts) {
+  if (!ts) return '';
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (sec < 20) return 'az önce';
+  if (sec < 60) return `${sec} sn önce`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min} dk önce`;
+  const hr = Math.floor(min / 60);
+  return `${hr} sa önce`;
+}
+
+function describePresence(pp, fallbackOnline) {
+  if (!pp) {
+    return fallbackOnline
+      ? { cls: 'viewing', text: 'Çevrimiçi' }
+      : { cls: 'offline', text: 'Bağlantı bekleniyor' };
+  }
+  switch (pp.state) {
+    case 'typing':
+      return { cls: 'active', text: 'Yazıyor...' };
+    case 'drawing':
+      return { cls: 'active', text: 'Çiziyor...' };
+    case 'active':
+      return { cls: 'active', text: 'Ekranda aktif (dokunuyor)' };
+    case 'viewing':
+      return { cls: 'viewing', text: 'Oyunda (ekrana bakıyor)' };
+    case 'away': {
+      const ago = formatAgo(pp.lastInteractAt);
+      return { cls: 'away', text: `Arka planda${ago ? ` • ${ago}` : ''}` };
+    }
+    default: {
+      const ago = formatAgo(pp.lastSeen || pp.lastInteractAt);
+      return { cls: 'offline', text: `Çevrimdışı${ago ? ` • ${ago}` : ''}` };
+    }
+  }
+}
+
 module.exports = {
   escHtml,
   formatBytes,
   playerLabel,
   playerName,
-  badgeLabel
+  badgeLabel,
+  describePresence
 };

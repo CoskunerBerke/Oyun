@@ -80,7 +80,7 @@ async function decodeShareCode(rawInput) {
   return parsed;
 }
 
-function createTransport(onUpdate) {
+function createTransport(onUpdate, onPresenceUpdate) {
   let mode = 'none'; // 'none' | 'online' | 'local' | 'link'
   let state = null; // Public view
   let localRoom = null; // local & link modları için gerçek oda nesnesi
@@ -90,9 +90,93 @@ function createTransport(onUpdate) {
   let session = null; // { code, playerId, token }
   let eventSource = null;
   let pollTimer = null;
+  let ssePresTimer = null;
   let reconnectTimer = null;
   let flushing = false;
   let pollOnly = false; // Vercel serverless ortamında SSE yerine akıllı 304 eşitleme
+
+  // Gerçek zamanlı yerel kullanıcı hareketi / aktiflik takibi
+  let lastInteractAt = Date.now();
+  let typingUntil = 0;
+  let drawingNow = false;
+  let lastSentAct = '';
+  let lastSentPresAt = 0;
+  let lastPartnerPresSig = 'init';
+
+  function getCurrentAct() {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return 'h';
+    if (drawingNow) return 'd';
+    const now = Date.now();
+    if (now < typingUntil) return 't';
+    if (now - lastInteractAt < 8500) return 'a';
+    return 'v';
+  }
+
+  function sendPresenceBeacon(act) {
+    if (mode !== 'online' || !session) return;
+    try {
+      const body = JSON.stringify({
+        playerId: session.playerId,
+        token: session.token,
+        act
+      });
+      net.bytesSent += body.length;
+      lastSentAct = act;
+      lastSentPresAt = Date.now();
+      fetch(`/api/rooms/${encodeURIComponent(session.code)}/presence`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        keepalive: true
+      }).catch(() => {});
+    } catch (_) {}
+  }
+
+  function noteInteraction() {
+    const now = Date.now();
+    const wasIdle = now - lastInteractAt >= 8500;
+    lastInteractAt = now;
+    // SSE modunda uykudan aktifliğe geçince hemen bildir
+    if (!pollOnly && mode === 'online' && session && (wasIdle || now - lastSentPresAt > 8000)) {
+      sendPresenceBeacon(getCurrentAct());
+    }
+  }
+
+  function setTyping() {
+    const now = Date.now();
+    const wasTyping = now < typingUntil;
+    typingUntil = now + 4500;
+    lastInteractAt = now;
+    if (mode === 'online' && session && (!wasTyping || now - lastSentPresAt > 3500)) {
+      if (!pollOnly) sendPresenceBeacon('t');
+    }
+  }
+
+  function setDrawing(active) {
+    drawingNow = Boolean(active);
+    lastInteractAt = Date.now();
+    if (mode === 'online' && session) {
+      sendPresenceBeacon(drawingNow ? 'd' : 'a');
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    let lastMoveTrack = 0;
+    window.addEventListener('pointerdown', noteInteraction, { passive: true });
+    window.addEventListener('touchstart', noteInteraction, { passive: true });
+    window.addEventListener('keydown', noteInteraction, { passive: true });
+    window.addEventListener(
+      'pointermove',
+      () => {
+        const now = Date.now();
+        if (now - lastMoveTrack > 1800) {
+          lastMoveTrack = now;
+          noteInteraction();
+        }
+      },
+      { passive: true }
+    );
+  }
 
   // Bağlantı kalitesi ve veri sayacı
   const net = {
@@ -150,6 +234,10 @@ function createTransport(onUpdate) {
     if (pollTimer) {
       clearTimeout(pollTimer);
       pollTimer = null;
+    }
+    if (ssePresTimer) {
+      clearInterval(ssePresTimer);
+      ssePresTimer = null;
     }
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
@@ -255,6 +343,17 @@ function createTransport(onUpdate) {
       net.lastSyncAt = Date.now();
       emit();
       flushQueue();
+      sendPresenceBeacon(getCurrentAct());
+      if (!ssePresTimer) {
+        ssePresTimer = setInterval(() => {
+          if (mode === 'online' && session && !pollOnly) {
+            const act = getCurrentAct();
+            if (act !== lastSentAct || Date.now() - lastSentPresAt > 9000) {
+              sendPresenceBeacon(act);
+            }
+          }
+        }, 4000);
+      }
     };
 
     es.addEventListener('state', (ev) => {
@@ -263,8 +362,23 @@ function createTransport(onUpdate) {
         const nextState = JSON.parse(ev.data);
         if (!state || nextState.version >= state.version) {
           state = nextState;
+          if (state.partnerPresence && state.partnerPresence.sig) {
+            lastPartnerPresSig = state.partnerPresence.sig;
+          }
           net.lastSyncAt = Date.now();
           emit();
+        }
+      } catch (_) {}
+    });
+
+    es.addEventListener('presence', (ev) => {
+      try {
+        net.bytesReceived += ev.data.length;
+        const pp = JSON.parse(ev.data);
+        if (state && pp) {
+          state.partnerPresence = pp;
+          if (pp.sig) lastPartnerPresSig = pp.sig;
+          if (onPresenceUpdate) onPresenceUpdate(pp);
         }
       } catch (_) {}
     });
@@ -284,19 +398,45 @@ function createTransport(onUpdate) {
     if (mode !== 'online' || !session) return;
     try {
       const since = state ? state.version : -1;
+      const act = getCurrentAct();
+      const now = Date.now();
+      const shouldWritePres = act !== lastSentAct || now - lastSentPresAt > 6500;
+      const psParam = encodeURIComponent(lastPartnerPresSig || 'init');
       const url = `/api/rooms/${encodeURIComponent(session.code)}/state?pid=${encodeURIComponent(
         session.playerId
-      )}&token=${encodeURIComponent(session.token)}&since=${since}`;
+      )}&token=${encodeURIComponent(session.token)}&since=${since}&act=${act}&pw=${
+        shouldWritePres ? '1' : '0'
+      }&ps=${psParam}`;
+
+      if (shouldWritePres) {
+        lastSentAct = act;
+        lastSentPresAt = now;
+      }
+
       const res = await apiFetch(url, { method: 'GET' });
       if (res.status === 304) {
+        // Değişiklik yoksa gereksiz tam render YAPMA (sohbet/klavye odağı bozulmasın!)
         if (net.status === 'offline' || net.status === 'reconnecting') {
           net.status = 'poll';
+          emit();
         }
-        emit();
         return;
       }
       if (res.ok && res.data) {
+        if (res.data.presenceOnly) {
+          if (state && res.data.partnerPresence) {
+            state.partnerPresence = res.data.partnerPresence;
+            if (res.data.partnerPresence.sig) {
+              lastPartnerPresSig = res.data.partnerPresence.sig;
+            }
+            if (onPresenceUpdate) onPresenceUpdate(res.data.partnerPresence);
+          }
+          return;
+        }
         state = res.data;
+        if (state.partnerPresence && state.partnerPresence.sig) {
+          lastPartnerPresSig = state.partnerPresence.sig;
+        }
         net.lastError = null;
         if (net.status === 'offline' || net.status === 'reconnecting') {
           net.status = 'poll';
@@ -304,8 +444,11 @@ function createTransport(onUpdate) {
         emit();
       }
     } catch (_) {
-      net.status = navigator.onLine === false ? 'offline' : 'reconnecting';
-      emit();
+      const nextStatus = navigator.onLine === false ? 'offline' : 'reconnecting';
+      if (net.status !== nextStatus) {
+        net.status = nextStatus;
+        emit();
+      }
     }
   }
 
@@ -362,11 +505,17 @@ function createTransport(onUpdate) {
         emit();
       }
     });
-    // iPhone / iPad Safari: ekran kilitlenince veya WhatsApp'a geçip dönünce SSE anında tazelensin
+    // iPhone / iPad Safari: ekran kilitlenince/arka plana gidince 'h' bildir, dönünce anında tazele
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
+        lastInteractAt = Date.now();
         resumeConnection();
+      } else if (mode === 'online' && session) {
+        sendPresenceBeacon('h');
       }
+    });
+    window.addEventListener('pagehide', () => {
+      if (mode === 'online' && session) sendPresenceBeacon('h');
     });
     window.addEventListener('pageshow', (ev) => {
       if (ev.persisted) resumeConnection();
@@ -563,7 +712,9 @@ function createTransport(onUpdate) {
     sendAction,
     syncNow,
     leaveRoom,
-    getFullLocalRoom
+    getFullLocalRoom,
+    setTyping,
+    setDrawing
   };
 }
 

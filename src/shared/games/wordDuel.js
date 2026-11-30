@@ -11,6 +11,15 @@ const meta = {
   tagline: '5 harfli Türkçe kelime avı (Sen Seç veya Yarış)',
   desc: 'İster kendi seçtiğin 5 harfli gizli kelimeyi sevgiline çözdür, ister aynı gizli kelimeyi daha az denemede bulmak için yarış!',
   avgTime: '3-5 dk',
+  howToPlay: {
+    goal: '5 harfli gizli Türkçe kelimeyi en fazla 6 denemede rakipten daha az hamlede bulmak.',
+    steps: [
+      'Ekrandaki Türkçe klavyeyle 5 harfli bir kelime yazıp "ONAY" tuşuna bas.',
+      'YEŞİL kutu: Harf kelimede var ve yeri tam doğru. SARI kutu: Harf kelimede var ama yeri farklı. GRİ kutu: Harf kelimede yok.',
+      'Aynı Kelime Yarışı’nda ikiniz aynı gizli kelimeyi çözersiniz; yandaki küçük renk ızgarasından sevgilinin kaçıncı satırda olduğunu canlı görürsün.',
+      '"Sen Seç, O Bulsun" modunda 1. turda biriniz kendi seçtiği 5 harfli kelimeyi (istersen özel bir ipucuyla) kurar, 2. turda roller değişir!'
+    ]
+  },
   options: [
     {
       key: 'mode',

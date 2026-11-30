@@ -11,6 +11,15 @@ const meta = {
   tagline: 'Aynı cevabı gizlice seçip telepati yakalayın',
   desc: 'İkiniz de gizlice cevabınızı verin, aynı anda açılsın. Seçenekli ya da serbest yazma moduyla uyumunuzu ölçün.',
   avgTime: '3-5 dk',
+  howToPlay: {
+    goal: 'Birbirinizden habersiz aynı cevabı verip en yüksek Telepati Uyum puanını yakalamak.',
+    steps: [
+      'Ekranda ikiniz için ortak bir soru çıkar.',
+      'Seçenekli modda 4 şıktan birine dokunun; Serbest Yazma modunda aklınıza ilk geleni yazıp "Cevabı Kilitle" deyin.',
+      'Diğer oyuncu cevabını kilitleyene kadar seçimler gizli kalır, ikiniz de hazır olunca aynı anda açılır.',
+      'Aynı cevabı verdiyseniz +20 puan ve seri kazanırsınız! Serbest modda cevaplarınız yakınsa birlikte "Yaklaştık (+10)" oylayabilirsiniz.'
+    ]
+  },
   options: [
     {
       key: 'style',

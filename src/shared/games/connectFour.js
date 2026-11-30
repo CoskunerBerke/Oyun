@@ -8,6 +8,15 @@ const meta = {
   tagline: 'Pullarını bırak, yatay/dikey/çapraz 4’lü kur',
   desc: 'Klasik strateji oyunu! İster standart 7×6 tahtada, ister hızlı 6×5’te, ister rastgele engelli tahtada oyna.',
   avgTime: '2-4 dk',
+  howToPlay: {
+    goal: 'Kendi rengindeki 4 pulu yatay, dikey veya çapraz olarak ilk yan yana getiren oyuncu kazanır.',
+    steps: [
+      'Sıra sendeyken tahtadaki herhangi bir sütuna dokun — pulun yerçekimiyle o sütunun en alt boş gözüne düşer.',
+      '1. Oyuncu kırmızı (terracotta), 2. Oyuncu sarı pulla oynar; sırayla birer hamle yaparsınız.',
+      'Hem kendi 4’lünü kurmaya çalış hem de sevgilinin 3’lü tehdidini engelleyerek önünü kes!',
+      'Engelli Tahta modunda koyu taş bloklar sabit engeldir; pullar onların üstünde durabilir.'
+    ]
+  },
   options: [
     {
       key: 'variant',

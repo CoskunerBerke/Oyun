@@ -8,6 +8,15 @@ const meta = {
   tagline: 'Çizgi çek, kareyi kapat, ekstra hamle kazan',
   desc: 'Okul defterlerinin vazgeçilmezi! Her çizgi ~40 bayt veri harcar. Bir kutuyu tamamlayan hem puan hem yeni hamle kazanır.',
   avgTime: '3-5 dk',
+  howToPlay: {
+    goal: 'Tüm noktalar birleştiğinde tahtada kendi harfinle en fazla kareyi (kutuyu) kapatmış olmak.',
+    steps: [
+      'Sıra sendeyken iki nokta arasındaki kesikli çizgilerden birine dokunarak o kenarı çiz.',
+      'Bir karenin 4. ve son kenarını kapatan oyuncu o kutuyu kazanır (kutu kendi rengi ve baş harfiyle boyanır).',
+      'Önemli kural: Kutu kapattığında sıra SENDE KALIR ve bir çizgi daha çekme hakkı kazanırsın! Zincirleme kutu toplayabilirsin.',
+      'İpucu: Bir kutunun 3. kenarını çizmek rakibine o kutuyu hediye eder — dikkatli hamle yap!'
+    ]
+  },
   options: [
     {
       key: 'size',

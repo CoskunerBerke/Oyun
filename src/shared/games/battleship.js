@@ -8,6 +8,15 @@ const meta = {
   tagline: 'Filonu gizle, rakibin gemilerini batır',
   desc: 'Tek tıkla rastgele diz ya da gemilerini kendin yerleştir. Hızlı 6×6 veya klasik 8×8 deniz savaşı!',
   avgTime: '4-6 dk',
+  howToPlay: {
+    goal: 'Sevgilinin gizli deniz filosundaki tüm gemileri ondan önce vurup batırmak.',
+    steps: [
+      '1. Aşama (Dizilim): Gemilerin otomatik hazır gelir. İstersen "Rastgele Diz" de, istersen yukarıdan bir gemi seçip "Yön" ile çevirerek tahtaya dokunup kendin yerleştir. Hazır olunca "Filoyu Onayla"ya bas.',
+      '2. Aşama (Savaş): İkiniz de onaylayınca savaş başlar. "Düşman Suları" tahtasında tahmin ettiğin bir kareye dokunarak ateş et.',
+      '💥 Patlama = gemi vurdun (İsabet = Ek Atış açıksa bir kez daha ateş edersin!). • Nokta = suya düştü, sıra rakibe geçer.',
+      'Bir geminin tüm kareleri vurulunca o gemi tamamen batar ve koyu renkle görünür. Tüm düşman gemilerini batıran kazanır!'
+    ]
+  },
   options: [
     {
       key: 'size',

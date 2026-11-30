@@ -13,6 +13,55 @@ const path = require('path');
 
 const ROOM_TTL_SEC = 48 * 60 * 60; // 48 saat
 const ROOM_TTL_MS = ROOM_TTL_SEC * 1000;
+const PRESENCE_TTL_SEC = 180; // 3 dakika
+
+const VALID_ACTS = new Set(['a', 't', 'd', 'v', 'h']);
+
+function normalizeAct(act) {
+  return VALID_ACTS.has(act) ? act : null;
+}
+
+function computePartnerPresence(record, fallbackLastSeen, now = Date.now()) {
+  if (!record) {
+    const last = fallbackLastSeen || null;
+    const recent = last && now - last < 35000;
+    const state = recent ? 'viewing' : 'offline';
+    const minBucket = last ? Math.floor((now - last) / 60000) : -1;
+    return {
+      state,
+      sig: `${state}:${minBucket}`,
+      lastSeen: last,
+      lastInteractAt: last
+    };
+  }
+
+  const ts = Number(record.ts) || 0;
+  const actTs = Number(record.actTs) || ts;
+  const ageMs = Math.max(0, now - ts);
+
+  let state = 'viewing';
+  if (ageMs > 30000) {
+    state = 'offline';
+  } else if (record.s === 'h' || ageMs > 14000) {
+    state = 'away';
+  } else if (record.s === 't') {
+    state = 'typing';
+  } else if (record.s === 'd') {
+    state = 'drawing';
+  } else if (record.s === 'a') {
+    state = 'active';
+  } else {
+    state = 'viewing';
+  }
+
+  const minBucket = state === 'offline' || state === 'away' ? Math.floor((now - actTs) / 60000) : 0;
+  return {
+    state,
+    sig: `${state}:${minBucket}`,
+    lastSeen: ts,
+    lastInteractAt: actTs
+  };
+}
 
 function getRedisConfig(env = process.env) {
   const url = env.UPSTASH_REDIS_REST_URL || env.KV_REST_API_URL || '';
@@ -47,6 +96,29 @@ function createRedisStore(cfg) {
 
   const roomKey = (code) => `ikimiz:room:${code}`;
   const lockKey = (code) => `ikimiz:lock:${code}`;
+  const presKey = (code, pid) => `ikimiz:pres:${code}:${pid}`;
+
+  async function getPresence(code, pid) {
+    const raw = await redisCmd(['GET', presKey(code, pid)]);
+    if (!raw) return null;
+    try {
+      return typeof raw === 'string' ? JSON.parse(raw) : raw;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function setPresence(code, pid, act, now = Date.now()) {
+    const clean = normalizeAct(act);
+    if (!clean) return;
+    let actTs = now;
+    if (clean === 'v' || clean === 'h') {
+      const prev = await getPresence(code, pid);
+      if (prev && prev.actTs) actTs = prev.actTs;
+    }
+    const rec = { s: clean, ts: now, actTs };
+    await redisCmd(['SET', presKey(code, pid), JSON.stringify(rec), 'EX', String(PRESENCE_TTL_SEC)]);
+  }
 
   async function getRoom(code) {
     const raw = await redisCmd(['GET', roomKey(code)]);
@@ -103,7 +175,9 @@ function createRedisStore(cfg) {
     getRoom,
     setRoom,
     hasRoom,
-    withRoomLock
+    withRoomLock,
+    getPresence,
+    setPresence
   };
 }
 
@@ -112,6 +186,7 @@ function createMemoryStore(options = {}) {
   const dataDir = options.dataDir || path.join(__dirname, '..', '..', 'data');
   const snapshotFile = path.join(dataDir, 'rooms.json');
   const rooms = new Map();
+  const presence = new Map();
   let saveTimer = null;
 
   if (persist) {
@@ -174,6 +249,23 @@ function createMemoryStore(options = {}) {
       }
       return out;
     },
+    async getPresence(code, pid) {
+      const rec = presence.get(`${code}:${pid}`) || null;
+      if (!rec) return null;
+      if (Date.now() - rec.ts > PRESENCE_TTL_SEC * 1000) {
+        presence.delete(`${code}:${pid}`);
+        return null;
+      }
+      return rec;
+    },
+    async setPresence(code, pid, act, now = Date.now()) {
+      const clean = normalizeAct(act);
+      if (!clean) return;
+      const key = `${code}:${pid}`;
+      const prev = presence.get(key);
+      const actTs = clean === 'v' || clean === 'h' ? (prev && prev.actTs) || now : now;
+      presence.set(key, { s: clean, ts: now, actTs });
+    },
     dispose() {
       if (saveTimer) clearTimeout(saveTimer);
     }
@@ -190,5 +282,6 @@ module.exports = {
   createRoomStore,
   createRedisStore,
   createMemoryStore,
-  getRedisConfig
+  getRedisConfig,
+  computePartnerPresence
 };

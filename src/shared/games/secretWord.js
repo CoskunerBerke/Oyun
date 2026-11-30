@@ -11,6 +11,15 @@ const meta = {
   tagline: 'Yasaklı kelimelere yakalanmadan ipucu ver, tahmin et',
   desc: 'Sırayla anlatıcı olun! Süresiz ve rahat: kısa ipuçları yaz, sevgilin az denemede gizli kelimeyi yakalasın.',
   avgTime: '4-6 dk',
+  howToPlay: {
+    goal: 'Takım olarak en az ipucu ve tahminle gizli kelimeleri bulmak (süre baskısı yok!).',
+    steps: [
+      'Her tur biriniz Anlatıcı, diğeriniz Tahminci olur ve her kelimede roller değişir.',
+      'Anlatıcı gizli kelimeyi ve (Tabu modundaysa) kullanması yasak 3 kelimeyi görür; alttaki kutudan en fazla 6 kısa ipucu yazar.',
+      'Tahminci gelen ipuçlarını okuyup toplam 5 hakkı içinde kelimeyi yazarak bulmaya çalışır (Türkçe karakterleri eksik yazsa bile kabul edilir).',
+      'Kelime bilinirse ikiniz birlikte puan kazanırsınız; çok zor gelirse "Pas Geç" diyebilirsiniz.'
+    ]
+  },
   options: [
     {
       key: 'mode',

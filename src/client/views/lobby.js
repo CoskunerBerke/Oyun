@@ -2,7 +2,7 @@
 
 const { GAME_LIST, CATEGORIES, getGame } = require('../../shared/games');
 const { AVATARS } = require('../../shared/content');
-const { escHtml, badgeLabel } = require('./helpers');
+const { escHtml, badgeLabel, describePresence } = require('./helpers');
 
 function renderWelcome(ui, savedSession, prefillJoinCode) {
   const nameVal = escHtml(ui.profileName);
@@ -221,6 +221,23 @@ function renderLobby(state, mode, ui) {
 
   const setupModal = ui.selectedGameId ? renderGameSetupModal(ui, waitingForPartner) : '';
 
+  const otherPid = state.me === 'p1' ? 'p2' : 'p1';
+  const partnerPresInfo =
+    mode === 'online' && state.players[otherPid]
+      ? describePresence(state.partnerPresence, state.players[otherPid].online)
+      : null;
+
+  const renderPlayerStatus = (pid, player) => {
+    if (mode !== 'online') return `${pid === 'p1' ? '1.' : '2.'} Oyuncu • ${state.stats.wins[pid]} galibiyet`;
+    if (pid === state.me) {
+      return `<span class="presence-dot active" style="display:inline-block;margin-right:4px;vertical-align:middle;"></span>Aktif (Sen) • ${state.stats.wins[pid]} galibiyet`;
+    }
+    const info = partnerPresInfo || describePresence(null, player.online);
+    return `<span data-presence-lobby><span class="presence-dot ${info.cls}" style="display:inline-block;margin-right:4px;vertical-align:middle;"></span><span data-presence-text>${escHtml(
+      info.text
+    )}</span></span> • ${state.stats.wins[pid]} galibiyet`;
+  };
+
   return `
     <div class="stack">
       <div class="card stack">
@@ -231,9 +248,7 @@ function renderLobby(state, mode, ui) {
             <div class="player-avatar">${p1.avatar}</div>
             <div class="player-meta">
               <div class="player-name">${escHtml(p1.name)} ${state.me === 'p1' ? '(Sen)' : ''}</div>
-              <div class="small muted">
-                ${mode === 'online' ? (p1.online ? '● Çevrimiçi' : '○ Bağlantı bekliyor') : '1. Oyuncu'} • ${state.stats.wins.p1} galibiyet
-              </div>
+              <div class="small muted">${renderPlayerStatus('p1', p1)}</div>
             </div>
           </div>
 
@@ -243,9 +258,7 @@ function renderLobby(state, mode, ui) {
                   <div class="player-avatar">${p2.avatar}</div>
                   <div class="player-meta">
                     <div class="player-name">${escHtml(p2.name)} ${state.me === 'p2' ? '(Sen)' : ''}</div>
-                    <div class="small muted">
-                      ${mode === 'online' ? (p2.online ? '● Çevrimiçi' : '○ Bağlantı bekliyor') : '2. Oyuncu'} • ${state.stats.wins.p2} galibiyet
-                    </div>
+                    <div class="small muted">${renderPlayerStatus('p2', p2)}</div>
                   </div>
                 </div>`
               : `<div class="player-card p2 waiting">
@@ -298,7 +311,7 @@ function renderLobby(state, mode, ui) {
 
       <div>
         <div class="row-between" style="margin-bottom:10px;">
-          <div class="section-title" style="margin:0;">Oyun Seç (10 Mod)</div>
+          <div class="section-title" style="margin:0;">Oyun Seç — Toplam 10 Oyun Modu (Hepsinin kuralları içinde)</div>
           ${waitingForPartner ? '<span class="small muted">2. oyuncu gelince açılır</span>' : ''}
         </div>
         <div class="filter-bar" style="margin-bottom:12px;">${filterHtml}</div>
@@ -359,6 +372,17 @@ function renderGameSetupModal(ui, waitingForPartner) {
     })
     .join('');
 
+  const howToHtml = m.howToPlay
+    ? `
+      <div class="rules-box">
+        <div class="section-title" style="margin-bottom:4px;">Nasıl Oynanır?</div>
+        <div class="rules-goal">🎯 Amaç: ${escHtml(m.howToPlay.goal)}</div>
+        <ol class="rules-steps">
+          ${m.howToPlay.steps.map((s) => `<li>${escHtml(s)}</li>`).join('')}
+        </ol>
+      </div>`
+    : '';
+
   return `
     <div class="modal-backdrop" data-action="close-modal-bg">
       <div class="modal-card stack">
@@ -370,6 +394,7 @@ function renderGameSetupModal(ui, waitingForPartner) {
           <button type="button" class="icon-btn" data-action="close-game-setup" aria-label="Kapat">✕</button>
         </div>
         <p class="muted" style="margin:0;">${escHtml(m.desc)}</p>
+        ${howToHtml}
         ${optionsHtml ? `<div class="divider"></div><div class="stack">${optionsHtml}</div>` : ''}
         <div class="divider"></div>
         <div class="row" style="justify-content:flex-end;">
