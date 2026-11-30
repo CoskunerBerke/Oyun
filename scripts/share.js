@@ -6,7 +6,7 @@
  */
 
 const { spawn } = require('child_process');
-const { createAppServer } = require('../server');
+const { createAppServer } = require('./localServer');
 const { buildBundle } = require('./build');
 
 buildBundle();

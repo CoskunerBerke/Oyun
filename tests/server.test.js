@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { createAppServer } = require('../server');
+const { createAppServer } = require('../scripts/localServer');
 
 function listenEphemeral(server) {
   return new Promise((resolve) => {

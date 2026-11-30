@@ -7,10 +7,10 @@ const zlib = require('zlib');
 const crypto = require('crypto');
 const { URL } = require('url');
 
-const roomEngine = require('./src/shared/roomEngine');
+const roomEngine = require('../src/shared/roomEngine');
 
-const PUBLIC_DIR = path.join(__dirname, 'public');
-const DATA_DIR = path.join(__dirname, 'data');
+const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+const DATA_DIR = path.join(__dirname, '..', 'data');
 const SNAPSHOT_FILE = path.join(DATA_DIR, 'rooms.json');
 const MAX_BODY_BYTES = 64 * 1024;
 const ROOM_TTL_MS = 48 * 60 * 60 * 1000; // 48 saat
