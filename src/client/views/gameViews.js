@@ -824,13 +824,15 @@ function renderDrawGuess(state, g, ui) {
     return `<div class="card">${bar}<div class="muted">${g.solvedCount}/${g.totalRounds} çizimi birlikte bildiniz!</div></div>`;
   }
 
+  const wordCount = (g.maskedWord || '').trim().split(/\s+/).filter(Boolean).length;
+  const wordHintMeta = wordCount > 1 ? ` (${wordCount} kelime)` : '';
   const promptStrip = isDrawer
     ? `<div style="text-align:center;margin-bottom:8px;">
          <div class="small muted">Çizeceğin Kelime</div>
          <div class="h2" style="color:var(--p1);margin:0;">${escHtml(g.word)}</div>
        </div>`
     : `<div style="text-align:center;margin-bottom:8px;">
-         <div class="small muted">${g.phase === 'roundEnd' ? 'Doğru Kelime' : 'Çizileni Tahmin Et'}</div>
+         <div class="small muted">${g.phase === 'roundEnd' ? 'Doğru Kelime' : `Çizileni Tahmin Et${wordHintMeta}`}</div>
          <div class="word-mask">${escHtml(g.phase === 'roundEnd' ? g.word : g.maskedWord)}</div>
        </div>`;
 

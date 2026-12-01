@@ -113,8 +113,11 @@ if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || wi
 let toastTimer = null;
 let reactionTimer = null;
 let drawingActive = false;
+let activePointerId = null;
 let pendingRender = false;
 let currentDrawPoints = [];
+let optimisticStrokes = [];
+let optimisticRoundKey = '';
 
 try {
   ui.theme = localStorage.getItem('ikimiz_theme') === 'dark' ? 'dark' : 'light';
@@ -423,31 +426,120 @@ function setupDrawCanvas(game) {
   const canvas = document.getElementById('draw-canvas');
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
-  drawStrokesOnCtx(ctx, game.strokes || [], game.palette);
+  const rk = `${game.roundIndex}:${game.phase}`;
+  if (rk !== optimisticRoundKey) {
+    optimisticRoundKey = rk;
+    optimisticStrokes = [];
+  }
+  const serverStrokes = game.strokes || [];
+  // Sunucu optimistic çizgileri zaten içeriyorsa temizle
+  if (optimisticStrokes.length && serverStrokes.length >= optimisticStrokes[0].expectedCount) {
+    optimisticStrokes = optimisticStrokes.filter((o) => serverStrokes.length < o.expectedCount);
+  }
+  const allStrokes = [...serverStrokes, ...optimisticStrokes.map((o) => o.stroke)];
+  drawStrokesOnCtx(ctx, allStrokes, game.palette);
 
   const canDraw = game.myRole === 'drawer' && game.phase === 'draw' && !game.finished;
   if (!canDraw) return;
 
-  // iPhone / iPad Safari'de çizim yaparken sayfa kaymasını / yenilemesini engelle
+  // iPhone / iPad Safari'de çizim yaparken sayfa kaymasını / yenilemesini / çoklu parmak yakınlaştırmayı engelle
   const stopTouchScroll = (ev) => {
     if (ev.cancelable) ev.preventDefault();
   };
   canvas.addEventListener('touchstart', stopTouchScroll, { passive: false });
   canvas.addEventListener('touchmove', stopTouchScroll, { passive: false });
 
-  function toVirtualCoords(ev) {
+  function getRawVirtualCoords(ev) {
     const rect = canvas.getBoundingClientRect();
-    const x = Math.max(0, Math.min(320, Math.round(((ev.clientX - rect.left) / rect.width) * 320)));
-    const y = Math.max(0, Math.min(220, Math.round(((ev.clientY - rect.top) / rect.height) * 220)));
-    return [x, y];
+    if (!rect.width || !rect.height) return null;
+    const rx = ((ev.clientX - rect.left) / rect.width) * 320;
+    const ry = ((ev.clientY - rect.top) / rect.height) * 220;
+    return [rx, ry];
   }
 
+  function clampCoords(rx, ry) {
+    return [
+      Math.max(0, Math.min(320, Math.round(rx))),
+      Math.max(0, Math.min(220, Math.round(ry)))
+    ];
+  }
+
+  const finishStroke = async (ev, canceled = false) => {
+    if (!drawingActive) return;
+    if (ev && ev.pointerId !== undefined && activePointerId !== null && ev.pointerId !== activePointerId) {
+      return;
+    }
+    const releasedId = activePointerId;
+    drawingActive = false;
+    activePointerId = null;
+    transport.setDrawing(false);
+
+    if (releasedId !== null) {
+      try {
+        if (canvas.hasPointerCapture && canvas.hasPointerCapture(releasedId)) {
+          canvas.releasePointerCapture(releasedId);
+        }
+      } catch (_) {}
+    }
+
+    // iOS avuç içi reddi veya kazara kenar dokunuşu hemen iptal edildiyse çizgiyi çöpe at
+    if (canceled && currentDrawPoints.length <= 6) {
+      currentDrawPoints = [];
+      drawStrokesOnCtx(ctx, [...(game.strokes || []), ...optimisticStrokes.map((o) => o.stroke)], game.palette);
+      if (pendingRender) {
+        pendingRender = false;
+        render();
+      }
+      return;
+    }
+
+    if (currentDrawPoints.length < 2) {
+      currentDrawPoints = [];
+      return;
+    }
+
+    const stroke = {
+      c: ui.drawColor,
+      w: ui.drawWidth,
+      p: currentDrawPoints.slice()
+    };
+    currentDrawPoints = [];
+
+    const expectedCount = (game.strokes ? game.strokes.length : 0) + optimisticStrokes.length + 1;
+    optimisticStrokes.push({ stroke, expectedCount });
+
+    try {
+      await transport.sendAction('GAME_ACTION', { type: 'STROKE', stroke });
+    } catch (err) {
+      optimisticStrokes = optimisticStrokes.filter((o) => o.stroke !== stroke);
+      showToast(err.message);
+    }
+    if (pendingRender && !drawingActive) {
+      pendingRender = false;
+      render();
+    }
+  };
+
   canvas.onpointerdown = (ev) => {
+    // İkinci parmak, avuç içi veya sağ tıkı kesinlikle yoksay!
+    if (!ev.isPrimary || drawingActive || activePointerId !== null) return;
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+
+    const raw = getRawVirtualCoords(ev);
+    if (!raw) return;
+    const [rx, ry] = raw;
+    // Tuval sınırlarının dışından başlayan dokunuşları yoksay
+    if (rx < 0 || rx > 320 || ry < 0 || ry > 220) return;
+
     ev.preventDefault();
-    canvas.setPointerCapture(ev.pointerId);
+    activePointerId = ev.pointerId;
     drawingActive = true;
     transport.setDrawing(true);
-    const [x, y] = toVirtualCoords(ev);
+    try {
+      canvas.setPointerCapture(ev.pointerId);
+    } catch (_) {}
+
+    const [x, y] = clampCoords(rx, ry);
     currentDrawPoints = [x, y];
     ctx.strokeStyle = game.palette[ui.drawColor] || '#231F20';
     ctx.lineWidth = ui.drawWidth;
@@ -460,45 +552,47 @@ function setupDrawCanvas(game) {
   };
 
   canvas.onpointermove = (ev) => {
-    if (!drawingActive) return;
+    // Yalnızca aktif ilk parmağın hareketlerini çiz (diğer parmaklar/avuç içi köşeye çizgi çekemesin!)
+    if (!drawingActive || ev.pointerId !== activePointerId) return;
     ev.preventDefault();
-    const [x, y] = toVirtualCoords(ev);
+
+    const raw = getRawVirtualCoords(ev);
+    if (!raw) return;
+    const [rx, ry] = raw;
+
+    // Parmak tuvalin dışına çıktıysa köşeye uzun çizgi çekmek yerine çizgiyi temizce bitir
+    if (rx < -12 || rx > 332 || ry < -12 || ry > 232) {
+      finishStroke(ev, false);
+      return;
+    }
+
+    const [x, y] = clampCoords(rx, ry);
     const lx = currentDrawPoints[currentDrawPoints.length - 2];
     const ly = currentDrawPoints[currentDrawPoints.length - 1];
-    // Düşük veri optimizasyonu: En az 4px hareket etmeden yeni nokta kaydetme!
     const distSq = (x - lx) * (x - lx) + (y - ly) * (y - ly);
+
+    // Düşük veri optimizasyonu: <4px titreşimleri kaydetme
     if (distSq < 16 || currentDrawPoints.length >= 230) return;
 
+    // iOS Safari dokunmatik avuç içi / kenar zıplaması koruması (tek adımda 95px+ anormal sıçramayı çizme!)
+    if (ev.pointerType === 'touch' && distSq > 95 * 95) {
+      finishStroke(ev, false);
+      return;
+    }
+
     currentDrawPoints.push(x, y);
+    ctx.strokeStyle = game.palette[ui.drawColor] || '#231F20';
+    ctx.lineWidth = ui.drawWidth;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     ctx.beginPath();
     ctx.moveTo(lx, ly);
     ctx.lineTo(x, y);
     ctx.stroke();
   };
 
-  const finishStroke = async () => {
-    if (!drawingActive) return;
-    drawingActive = false;
-    transport.setDrawing(false);
-    const stroke = {
-      c: ui.drawColor,
-      w: ui.drawWidth,
-      p: currentDrawPoints.slice()
-    };
-    currentDrawPoints = [];
-    try {
-      await transport.sendAction('GAME_ACTION', { type: 'STROKE', stroke });
-    } catch (err) {
-      showToast(err.message);
-    }
-    if (pendingRender) {
-      pendingRender = false;
-      render();
-    }
-  };
-
-  canvas.onpointerup = finishStroke;
-  canvas.onpointercancel = finishStroke;
+  canvas.onpointerup = (ev) => finishStroke(ev, false);
+  canvas.onpointercancel = (ev) => finishStroke(ev, true);
 }
 
 // Amiral Battı manuel gemi yerleştirme
@@ -1104,10 +1198,12 @@ root.addEventListener('click', async (ev) => {
         break;
 
       case 'draw-undo':
+        optimisticStrokes = [];
         await transport.sendAction('GAME_ACTION', { type: 'UNDO' });
         break;
 
       case 'draw-clear':
+        optimisticStrokes = [];
         await transport.sendAction('GAME_ACTION', { type: 'CLEAR' });
         break;
 

@@ -28,6 +28,9 @@ test('İçerik havuzu bütünlüğü', () => {
     assert.equal(Array.from(w).length, 5, `5 harf değil: ${w}`);
     assert.equal(turkish.isValidTurkishLetters(w), true, `Geçersiz harf: ${w}`);
   }
+  for (const banned of ['GURUP', 'BURDA', 'KAĞIT', 'AŞKIM', 'ÖYKÜM', 'BERRA']) {
+    assert.equal(content.FIVE_LETTER_WORDS.includes(banned), false, `İstenmeyen kelime listede: ${banned}`);
+  }
   assert.equal(games.GAME_LIST.length, 10);
   for (const mod of games.GAME_LIST) {
     assert.ok(mod.meta.howToPlay && mod.meta.howToPlay.goal, `Amaç eksik: ${mod.meta.id}`);

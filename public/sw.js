@@ -3,7 +3,7 @@
 // İkimiz PWA Service Worker — Zayıf internette sıfır bekleme için uygulama kabuğunu telefonda önbelleğe alır.
 // /api/* isteklerini asla önbelleğe almaz (canlı hamleler her zaman sunucudan gider).
 
-const CACHE_NAME = 'ikimiz-shell-v4';
+const CACHE_NAME = 'ikimiz-shell-v5';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
