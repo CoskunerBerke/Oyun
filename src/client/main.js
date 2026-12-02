@@ -2,12 +2,13 @@
 
 const { getDefaultConfig } = require('../shared/games');
 const { generateRandomFleet } = require('../shared/games/battleship');
+const { evaluateGuess } = require('../shared/games/wordDuel');
 const { trUpper, isValidTurkishLetters } = require('../shared/turkish');
 const { createTransport } = require('./transport');
 const sound = require('./sound');
 const { renderWelcome, renderLobby } = require('./views/lobby');
 const { renderGameShell } = require('./views/gameViews');
-const { renderJourneyStage } = require('./views/journeyViews');
+const { renderEpisodeRunner } = require('./views/seasonViews');
 const {
   renderTopbar,
   renderBottomDock,
@@ -67,13 +68,10 @@ const ui = {
   lastRoundKey: '',
   lastGameOpenKey: '',
   rulesOpen: true,
-  // Aşamalı Yolculuk yerel UI durumu
-  lobbyTab: 'journey',
-  memoryBookOpen: false,
-  jVoteIdx: null,
-  jChalIdx: null,
-  jWordDraft: '',
-  lastJourneyStageKey: '',
+  // Sezon Yarışı & Sade 2 Mod yerel UI durumu
+  lobbyTab: 'seasons', // 'seasons' | 'duel'
+  selectedSeasonId: null,
+  epPlay: null, // aktif sezon bölümü oyun durumu
   // Mobil / iOS / Tablet PWA durumu
   canInstallPwa: false,
   isIosBrowser: false,
@@ -296,34 +294,18 @@ const transport = createTransport((next) => {
       }
     }
 
-    // Yolculuk aşaması veya adımı değiştiyse taslakları sıfırla
-    const j = st.journey;
-    const jStageKey =
-      j && j.inStage && j.stage
-        ? `${j.stage.index}:${j.stage.step}:${j.stage.phase}:${st.me}`
-        : '';
-    if (jStageKey !== ui.lastJourneyStageKey) {
-      const prevIdx = ui.lastJourneyStageKey.split(':')[0];
-      const nextIdx = jStageKey.split(':')[0];
-      ui.lastJourneyStageKey = jStageKey;
-      ui.jVoteIdx = null;
-      ui.jChalIdx = null;
-      ui.jWordDraft = '';
-      if (j && j.inStage && nextIdx !== prevIdx) {
-        ui.rulesOpen = true;
+    // Yeni bir sezon açıldıysa kutlama sesi ve otomatik o sezona geçiş
+    const sv = st.seasons;
+    if (sv) {
+      const prevUnlocked =
+        prevState && prevState.seasons ? prevState.seasons.unlockedSeason : sv.unlockedSeason;
+      if (!ui.selectedSeasonId || sv.unlockedSeason > prevUnlocked) {
+        ui.selectedSeasonId = sv.unlockedSeason;
+        if (prevState && sv.unlockedSeason > prevUnlocked) {
+          sound.playMatch();
+          showToast(`🎉 Sezon ${sv.unlockedSeason} kilidi açıldı!`, 3200);
+        }
       }
-    }
-    if (
-      j &&
-      j.stage &&
-      j.stage.phase === 'done' &&
-      (!prevState ||
-        !prevState.journey ||
-        !prevState.journey.stage ||
-        prevState.journey.stage.phase !== 'done' ||
-        prevState.journey.stage.index !== j.stage.index)
-    ) {
-      sound.playMatch();
     }
 
     // Oyun yeni bittiyse kutlama sesi
@@ -336,8 +318,8 @@ const transport = createTransport((next) => {
     ui.lastSeenChatCount = 0;
     ui.selectedGameId = null;
     ui.lastGameOpenKey = '';
-    ui.lastJourneyStageKey = '';
-    ui.memoryBookOpen = false;
+    ui.epPlay = null;
+    ui.selectedSeasonId = null;
   }
 
   if (drawingActive) {
@@ -389,8 +371,8 @@ function render() {
     mainContent = renderWelcome(ui, savedSession, prefillJoinCode);
   } else if (state.game) {
     mainContent = renderGameShell(state, mode, ui);
-  } else if (state.journey && state.journey.inStage) {
-    mainContent = renderJourneyStage(state, mode, ui);
+  } else if (ui.epPlay) {
+    mainContent = renderEpisodeRunner(state, ui);
   } else {
     mainContent = renderLobby(state, mode, ui);
   }
@@ -405,7 +387,14 @@ function render() {
 
   mainLayer.innerHTML = `
     <div class="app-shell">
-      ${renderTopbar({ mode, state, net, theme: ui.theme, muted: sound.isMuted() })}
+      ${renderTopbar({
+        mode,
+        state,
+        net,
+        theme: ui.theme,
+        muted: sound.isMuted(),
+        epOpen: Boolean(ui.epPlay)
+      })}
       <main class="main-container">
         ${mainContent}
       </main>
@@ -434,7 +423,7 @@ function render() {
     }
   }
 
-  // Çiz & Tahmin Et veya Yolculuk Sıralı Çizim tuvalini bağla
+  // Çiz & Tahmin Et tuvalini bağla
   if (state && state.game && state.game.gameId === 'drawGuess') {
     const g = state.game;
     setupCanvasEngine(
@@ -444,22 +433,6 @@ function render() {
       g.myRole === 'drawer' && g.phase === 'draw' && !g.finished,
       `dg:${g.roundIndex}:${g.phase}`,
       (stroke) => transport.sendAction('GAME_ACTION', { type: 'STROKE', stroke })
-    );
-  } else if (
-    state &&
-    state.journey &&
-    state.journey.inStage &&
-    state.journey.stage &&
-    state.journey.stage.type === 'miniDraw'
-  ) {
-    const js = state.journey.stage;
-    setupCanvasEngine(
-      'journey-canvas',
-      js.strokes || [],
-      js.palette,
-      js.phase === 'active' && js.step === 1 && js.isMyTurn,
-      `jd:${js.index}:${js.step}:${js.phase}`,
-      (stroke) => transport.sendAction('JOURNEY_ACTION', { type: 'DRAW_STROKE', stroke })
     );
   }
 }
@@ -740,38 +713,95 @@ async function handleWordKey(key) {
   }
 }
 
-// Yolculuk Gizli 5 Harf tuş işleme
-async function handleJourneyWordKey(key) {
-  const st = snapshot.state;
-  const js = st && st.journey && st.journey.inStage && st.journey.stage;
-  if (!js || js.type !== 'secretWordStep' || js.step !== 2 || !js.isMyTurn || js.phase !== 'active') return;
+function decodeWordToken(b64) {
+  const bin = atob(b64 || '');
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function getActiveSeasonEp() {
+  const play = ui.epPlay;
+  const sv = snapshot.state && snapshot.state.seasons;
+  if (!play || !sv) return null;
+  const season = sv.seasons.find((s) => s.id === play.seasonId);
+  const ep = season && season.episodes.find((e) => e.id === play.episodeId);
+  return ep ? { season, ep, play } : null;
+}
+
+async function finishEpisodeSubmit(payload, buildSummary) {
+  if (!ui.epPlay) return;
+  ui.epPlay.submitting = true;
+  render();
+  try {
+    const res = await transport.sendAction('SEASON_SUBMIT', payload);
+    const updatedSv = res.state && res.state.seasons;
+    const sObj = updatedSv && updatedSv.seasons.find((s) => s.id === payload.seasonId);
+    const eObj = sObj && sObj.episodes.find((e) => e.id === payload.episodeId);
+    if (ui.epPlay) {
+      ui.epPlay.submitting = false;
+      ui.epPlay.finishedSummary = buildSummary(eObj);
+    }
+    sound.playMatch();
+    render();
+  } catch (err) {
+    if (ui.epPlay) ui.epPlay.submitting = false;
+    showToast(err.message || 'Bölüm kaydedilemedi.');
+    render();
+  }
+}
+
+async function handleSeasonWordKey(key) {
+  const ctx = getActiveSeasonEp();
+  if (!ctx || ctx.ep.type !== 'word' || ctx.play.finishedSummary || ctx.play.submitting) return;
+  const { ep, play } = ctx;
 
   if (key === 'BACK') {
-    const arr = Array.from(ui.jWordDraft);
+    const arr = Array.from(play.draft || '');
     arr.pop();
-    ui.jWordDraft = arr.join('');
+    play.draft = arr.join('');
     render();
     return;
   }
+
   if (key === 'ENTER') {
-    if (Array.from(ui.jWordDraft).length !== 5) {
-      showToast('5 harf tamamlamalısın.');
+    const word = trUpper(play.draft || '');
+    if (Array.from(word).length !== 5 || !isValidTurkishLetters(word)) {
+      showToast('5 Türkçe harf tamamlamalısın.');
       return;
     }
-    try {
-      sound.playTap();
-      const word = ui.jWordDraft;
-      ui.jWordDraft = '';
-      await transport.sendAction('JOURNEY_ACTION', { type: 'WORD_GUESS', word });
-    } catch (err) {
-      showToast(err.message);
+    const target = decodeWordToken(ep.wordToken);
+    const ev = evaluateGuess(word, target);
+    play.guesses.push({ word, eval: ev });
+    play.draft = '';
+    sound.playTap();
+
+    const won = word === target;
+    const done = won || play.guesses.length >= 6;
+    render();
+
+    if (done) {
+      await finishEpisodeSubmit(
+        {
+          seasonId: play.seasonId,
+          episodeId: play.episodeId,
+          guesses: play.guesses.map((g) => g.word)
+        },
+        (eObj) => ({
+          headline: `${eObj ? eObj.myScore : 0} / 100 Puan`,
+          detail: won
+            ? `Süper! "${target}" kelimesini ${play.guesses.length}. denemede buldun!`
+            : `Doğru kelime: ${target} (15 teselli puanı eklendi)`
+        })
+      );
     }
     return;
   }
+
   const up = trUpper(key);
   if (Array.from(up).length === 1 && isValidTurkishLetters(up)) {
-    if (Array.from(ui.jWordDraft).length < 5) {
-      ui.jWordDraft += up;
+    if (Array.from(play.draft || '').length < 5) {
+      play.draft = (play.draft || '') + up;
       sound.playTap();
       render();
     }
@@ -1437,149 +1467,226 @@ root.addEventListener('click', async (ev) => {
         syncLocalPublicTurn();
         break;
 
-      // AŞAMALI YOLCULUK AKSİYONLARI
+      // SEZON YARIŞI & 2 MOD AKSİYONLARI
       case 'set-lobby-tab':
-        ui.lobbyTab = target.dataset.tab === 'free' ? 'free' : 'journey';
+        ui.lobbyTab = target.dataset.tab === 'duel' ? 'duel' : 'seasons';
         sound.playTap();
         render();
         break;
 
-      case 'open-memories':
-        ui.memoryBookOpen = true;
-        render();
-        break;
-
-      case 'close-memories':
-        ui.memoryBookOpen = false;
-        render();
-        break;
-
-      case 'journey-open':
-        await transport.sendAction('JOURNEY_OPEN', { startBoss: false });
+      case 'select-season': {
+        const sId = Number(target.dataset.seasonId);
+        const sv = snapshot.state && snapshot.state.seasons;
+        if (!sv) break;
+        if (sId > sv.unlockedSeason) {
+          showToast(
+            `🔒 Sezon ${sId} kilitli! Önce ikinizin de Sezon ${sId - 1}’deki 4 bölümü bitirmesi gerekiyor.`,
+            3200
+          );
+          break;
+        }
+        ui.selectedSeasonId = sId;
         sound.playTap();
+        render();
+        break;
+      }
+
+      case 'open-episode': {
+        const sId = Number(target.dataset.seasonId);
+        const eId = Number(target.dataset.epId);
+        const sv = snapshot.state && snapshot.state.seasons;
+        const season = sv && sv.seasons.find((s) => s.id === sId);
+        const ep = season && season.episodes.find((e) => e.id === eId);
+        if (!ep) break;
+        ui.epPlay = {
+          seasonId: sId,
+          episodeId: eId,
+          qIdx: 0,
+          answers: [],
+          lastPick: null,
+          guesses: [],
+          draft: '',
+          matched: [],
+          flipped: [],
+          moves: 0,
+          lockFlip: false,
+          entries: [],
+          curPick: null,
+          curGuess: null,
+          submitting: false,
+          finishedSummary: null
+        };
+        sound.playTap();
+        render();
+        break;
+      }
+
+      case 'close-episode':
+        ui.epPlay = null;
+        sound.playTap();
+        render();
         break;
 
-      case 'journey-start-boss':
-        await transport.sendAction('JOURNEY_OPEN', { startBoss: true });
+      case 'season-new-campaign':
+        await transport.sendAction('SEASON_NEW_CAMPAIGN');
+        ui.selectedSeasonId = 1;
+        ui.epPlay = null;
         sound.playMatch();
-        break;
-
-      case 'journey-close':
-        await transport.sendAction('JOURNEY_CLOSE');
-        sound.playTap();
-        break;
-
-      case 'journey-advance':
-        await transport.sendAction('JOURNEY_ACTION', { type: 'ADVANCE_STAGE', openNext: true });
-        sound.playMatch();
+        showToast('Yeni 4 Sezonluk turnuva başladı! 🎉');
         break;
 
       case 'whatsapp-nudge': {
         const st = snapshot.state;
-        const js = st && st.journey && st.journey.stage;
-        const stageTitle = js ? `Aşama ${js.index + 1}: ${js.title}` : 'Yeni aşama';
+        const sv = st && st.seasons;
+        const sId = ui.selectedSeasonId || (sv ? sv.unlockedSeason : 1);
         const url = `${window.location.origin}${window.location.pathname}?oda=${st.code}`;
-        const msg = `Sıra sende! ❤️ ${stageTitle} seni bekliyor — hamleni yapıp puanı toplayalım:\n${url}`;
+        const msg = `Ben Sezon ${sId}’i bitirdim! ❤️ Sezon ${Math.min(4, sId + 1)}’in açılması için senin bölümlerini bekliyorum:\n${url}`;
         window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
         break;
       }
 
-      case 'j-vote-pick':
-        ui.jVoteIdx = Number(target.dataset.idx);
+      case 'ep-trivia-pick': {
+        const ctx = getActiveSeasonEp();
+        if (!ctx || ctx.play.submitting || ctx.play.finishedSummary) break;
+        const idx = Number(target.dataset.idx);
+        ctx.play.answers.push(idx);
+        ctx.play.lastPick = idx;
+        sound.playTap();
+        if (ctx.play.qIdx + 1 >= ctx.ep.questions.length) {
+          await finishEpisodeSubmit(
+            {
+              seasonId: ctx.play.seasonId,
+              episodeId: ctx.play.episodeId,
+              answers: ctx.play.answers
+            },
+            (eObj) => ({
+              headline: `${eObj ? eObj.myScore : 0} / 100 Puan`,
+              detail: eObj ? eObj.myDetail : 'Tamamlandı!'
+            })
+          );
+        } else {
+          ctx.play.qIdx += 1;
+          ctx.play.lastPick = null;
+          render();
+        }
+        break;
+      }
+
+      case 'ep-word-key':
+        await handleSeasonWordKey(target.dataset.key);
+        break;
+
+      case 'ep-mem-flip': {
+        const ctx = getActiveSeasonEp();
+        if (!ctx || ctx.play.lockFlip || ctx.play.submitting || ctx.play.finishedSummary) break;
+        const idx = Number(target.dataset.idx);
+        const { play, ep } = ctx;
+        if (play.matched.includes(idx) || play.flipped.includes(idx)) break;
+        play.flipped.push(idx);
         sound.playTap();
         render();
+
+        if (play.flipped.length === 2) {
+          play.moves += 1;
+          const [a, b] = play.flipped;
+          if (ep.deck[a] === ep.deck[b]) {
+            play.matched.push(a, b);
+            play.flipped = [];
+            sound.playMatch();
+            render();
+            if (play.matched.length >= ep.deck.length) {
+              await finishEpisodeSubmit(
+                {
+                  seasonId: play.seasonId,
+                  episodeId: play.episodeId,
+                  moves: play.moves
+                },
+                (eObj) => ({
+                  headline: `${eObj ? eObj.myScore : 0} / 100 Puan`,
+                  detail: `Tüm ${ep.pairs} çifti ${play.moves} hamlede eşleştirdin!`
+                })
+              );
+            }
+          } else {
+            play.lockFlip = true;
+            render();
+            setTimeout(() => {
+              if (ui.epPlay && ui.epPlay === play) {
+                play.flipped = [];
+                play.lockFlip = false;
+                render();
+              }
+            }, 620);
+          }
+        }
+        break;
+      }
+
+      case 'ep-match-pick':
+        if (ui.epPlay) {
+          ui.epPlay.curPick = Number(target.dataset.idx);
+          sound.playTap();
+          render();
+        }
         break;
 
-      case 'j-vote-submit':
-        if (ui.jVoteIdx === null) return;
-        await transport.sendAction('JOURNEY_ACTION', {
-          type: 'VOTE',
-          index: ui.jVoteIdx,
-          note: (ui.drafts.jVoteNote || '').trim()
-        });
-        ui.jVoteIdx = null;
-        ui.drafts.jVoteNote = '';
-        sound.playMatch();
+      case 'ep-match-guess':
+        if (ui.epPlay) {
+          ui.epPlay.curGuess = Number(target.dataset.idx);
+          sound.playTap();
+          render();
+        }
         break;
 
-      case 'j-chal-pick':
-        ui.jChalIdx = Number(target.dataset.idx);
+      case 'ep-match-next': {
+        const ctx = getActiveSeasonEp();
+        if (!ctx || ctx.play.curPick === null || ctx.play.curGuess === null || ctx.play.submitting) break;
+        ctx.play.entries.push({ pick: ctx.play.curPick, guess: ctx.play.curGuess });
+        ctx.play.curPick = null;
+        ctx.play.curGuess = null;
         sound.playTap();
-        render();
+        if (ctx.play.qIdx + 1 >= ctx.ep.questions.length) {
+          await finishEpisodeSubmit(
+            {
+              seasonId: ctx.play.seasonId,
+              episodeId: ctx.play.episodeId,
+              entries: ctx.play.entries
+            },
+            (eObj) => ({
+              headline:
+                eObj && !eObj.pendingCross
+                  ? `${eObj.myScore} / 100 Puan`
+                  : 'Cevapların Kilitlendi ✅',
+              detail:
+                eObj && !eObj.pendingCross
+                  ? `Karşılıklı puanlandı! (${eObj.myDetail})`
+                  : 'Sevgilin de 4. bölümü bitirince karşılıklı puanlarınız ve cevaplarınız açılacak!'
+            })
+          );
+        } else {
+          ctx.play.qIdx += 1;
+          render();
+        }
         break;
-
-      case 'j-chal-submit':
-        if (ui.jChalIdx === null) return;
-        await transport.sendAction('JOURNEY_ACTION', {
-          type: 'PICK',
-          index: ui.jChalIdx,
-          hint: (ui.drafts.jChalHint || '').trim()
-        });
-        ui.jChalIdx = null;
-        ui.drafts.jChalHint = '';
-        sound.playMatch();
-        break;
-
-      case 'j-draw-undo':
-        optimisticStrokes = [];
-        await transport.sendAction('JOURNEY_ACTION', { type: 'DRAW_UNDO' });
-        break;
-
-      case 'j-draw-clear':
-        optimisticStrokes = [];
-        await transport.sendAction('JOURNEY_ACTION', { type: 'DRAW_CLEAR' });
-        break;
-
-      case 'j-draw-submit':
-        optimisticStrokes = [];
-        await transport.sendAction('JOURNEY_ACTION', { type: 'DRAW_SUBMIT' });
-        sound.playMatch();
-        showToast('+15 XP kazandın! Çizimin sevgiline gönderildi.');
-        break;
-
-      case 'j-draw-hint':
-        await transport.sendAction('JOURNEY_ACTION', { type: 'DRAW_HINT' });
-        sound.playTap();
-        break;
-
-      case 'j-draw-pass':
-        await transport.sendAction('JOURNEY_ACTION', { type: 'DRAW_PASS' });
-        break;
-
-      case 'j-word-random':
-        await transport.sendAction('JOURNEY_ACTION', {
-          type: 'WORD_SET',
-          random: true,
-          hint: (ui.drafts.jWordHint || '').trim()
-        });
-        ui.drafts.jWordSet = '';
-        ui.drafts.jWordHint = '';
-        sound.playMatch();
-        showToast('+15 XP kazandın! Hazır TDK şifresi sevgiline gönderildi.');
-        break;
-
-      case 'j-wd-key':
-        await handleJourneyWordKey(target.dataset.key);
-        break;
+      }
     }
   } catch (err) {
     showToast(err.message || 'Bir sorun oluştu.');
   }
 });
 
-// Fiziksel klavye desteği (Kelime Düellosu ve Yolculuk Gizli 5 Harf için!)
+// Fiziksel klavye desteği (Canlı Kelime Düellosu ve Sezon Kelime Avı için!)
 window.addEventListener('keydown', (ev) => {
   const activeTag = document.activeElement && document.activeElement.tagName;
   if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
   const st = snapshot.state;
   const g = st && st.game;
-  const js = st && st.journey && st.journey.inStage && st.journey.stage;
-
   const inWordDuel = Boolean(g && g.gameId === 'wordDuel');
-  const inJourneyWord = Boolean(js && js.type === 'secretWordStep' && js.step === 2 && js.isMyTurn);
-  if (!inWordDuel && !inJourneyWord) return;
+  const epCtx = getActiveSeasonEp();
+  const inSeasonWord = Boolean(epCtx && epCtx.ep.type === 'word' && !epCtx.play.finishedSummary);
+  if (!inWordDuel && !inSeasonWord) return;
 
-  const dispatch = inWordDuel ? handleWordKey : handleJourneyWordKey;
+  const dispatch = inWordDuel ? handleWordKey : handleSeasonWordKey;
   if (ev.key === 'Backspace') {
     ev.preventDefault();
     dispatch('BACK');

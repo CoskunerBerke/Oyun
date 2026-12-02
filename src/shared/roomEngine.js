@@ -3,12 +3,20 @@
 const { getGame, getDefaultConfig, buildTournamentPlaylist } = require('./games');
 const { AVATARS, QUICK_REACTIONS } = require('./content');
 const journeyEngine = require('./journeyEngine');
+const seasonEngine = require('./seasonEngine');
 
 function ensureJourney(room) {
   if (!room.journey) {
     room.journey = journeyEngine.initJourney();
   }
   return room.journey;
+}
+
+function ensureSeasons(room) {
+  if (!room.seasons) {
+    room.seasons = seasonEngine.initSeasons();
+  }
+  return room.seasons;
 }
 
 function makeToken() {
@@ -56,6 +64,7 @@ function createRoom({ code, hostName, hostAvatar }) {
     game: null,
     activeBossStage: null,
     journey: journeyEngine.initJourney(),
+    seasons: seasonEngine.initSeasons(),
     tournament: null, // { active, index, playlist: [{gameId, config}], results: [], finished }
     chat: [],
     lastReaction: null,
@@ -127,6 +136,14 @@ function recordGameCompletion(room, gameState) {
   }
   if (!room.stats.playedIds.includes(gameState.gameId)) {
     room.stats.playedIds.push(gameState.gameId);
+  }
+
+  // Canlı Düello galibiyeti ortak skor tablosuna +25 puan ekler
+  if (r.winner === 'p1' || r.winner === 'p2') {
+    seasonEngine.awardDuelBonus(ensureSeasons(room), r.winner, 25);
+  } else if (r.winner === 'coop' || r.winner === 'draw') {
+    seasonEngine.awardDuelBonus(ensureSeasons(room), 'p1', 15);
+    seasonEngine.awardDuelBonus(ensureSeasons(room), 'p2', 15);
   }
 
   const j = ensureJourney(room);
@@ -234,6 +251,12 @@ function applyAction(room, playerId, action) {
     ensureJourney(room).inStage = false;
     room.game = null;
     room.activeBossStage = null;
+  } else if (action.type === 'SEASON_SUBMIT') {
+    const res = seasonEngine.submitEpisode(ensureSeasons(room), playerId, payload);
+    if (!res.ok) return { ok: false, error: res.error };
+    room.seasons = res.seasons;
+  } else if (action.type === 'SEASON_NEW_CAMPAIGN') {
+    room.seasons = seasonEngine.startNewCampaign(ensureSeasons(room));
   } else if (action.type === 'JOURNEY_ACTION') {
     const j = ensureJourney(room);
     const res = journeyEngine.applyJourneyAction(j, playerId, payload);
@@ -342,6 +365,7 @@ function getPublicView(room, playerId) {
       badges: computeBadges(room.stats)
     },
     activeBossStage: room.activeBossStage !== undefined ? room.activeBossStage : null,
+    seasons: seasonEngine.getPublicSeasonsView(ensureSeasons(room), playerId),
     journey: journeyEngine.getPublicJourneyView(ensureJourney(room), playerId),
     tournament: room.tournament,
     game: gameView,

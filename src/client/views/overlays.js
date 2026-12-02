@@ -3,41 +3,34 @@
 const { QUICK_REACTIONS } = require('../../shared/content');
 const { escHtml, formatBytes, playerLabel, playerName, describePresence } = require('./helpers');
 
-function renderTopbar({ mode, state, net, theme, muted }) {
+function renderTopbar({ mode, state, net, theme, muted, epOpen }) {
   const totalBytes = (net.bytesSent || 0) + (net.bytesReceived || 0);
   let dotClass = '';
   let statusText = 'Hazır';
   if (mode === 'online') {
-    if (net.status === 'sse') {
-      dotClass = '';
-      statusText = `Canlı • ${formatBytes(totalBytes)}`;
-    } else if (net.status === 'poll') {
-      dotClass = 'poll';
-      statusText = `Hafif Mod • ${formatBytes(totalBytes)}`;
+    if (net.status === 'sse' || net.status === 'poll') {
+      dotClass = net.status === 'sse' ? '' : 'poll';
+      statusText = formatBytes(totalBytes);
     } else {
       dotClass = 'offline';
-      statusText =
-        net.queuedCount > 0 ? `Kuyrukta (${net.queuedCount})` : 'Yeniden bağlanıyor...';
+      statusText = net.queuedCount > 0 ? `Kuyruk (${net.queuedCount})` : 'Bağlanıyor...';
     }
-  } else if (mode === 'link') {
-    dotClass = 'local';
-    statusText = 'Sıralı Kod • 0 KB';
   } else if (mode === 'local') {
     dotClass = 'local';
-    statusText = 'Aynı Cihaz';
+    statusText = 'Yerel';
   }
 
   const leftBtn = state
-    ? state.game
-      ? `<button type="button" class="icon-btn" data-action="back-to-lobby">← Harita / Oyunlar</button>`
-      : state.journey && state.journey.inStage
-      ? `<button type="button" class="icon-btn" data-action="journey-close">← Harita</button>`
+    ? epOpen
+      ? `<button type="button" class="icon-btn" data-action="close-episode">← Sezonlar</button>`
+      : state.game
+      ? `<button type="button" class="icon-btn" data-action="back-to-lobby">← Geri</button>`
       : `<button type="button" class="icon-btn" data-action="leave-room">← Çıkış</button>`
     : `<div class="brand-mark"><span class="brand-dot">♥</span><span>İkimiz</span></div>`;
 
   const connBtn =
     mode !== 'none'
-      ? `<button type="button" class="conn-pill" data-action="open-net-modal" title="Bağlantı ve veri kullanımı">
+      ? `<button type="button" class="conn-pill" data-action="open-net-modal" title="Veri kullanımı">
            <span class="status-dot ${dotClass}"></span>
            <span>${escHtml(statusText)}</span>
          </button>`
@@ -50,10 +43,10 @@ function renderTopbar({ mode, state, net, theme, muted }) {
       </div>
       <div class="topbar-right">
         ${connBtn}
-        <button type="button" class="icon-btn" data-action="toggle-mute" title="Sesleri aç/kapat" aria-label="Ses">
+        <button type="button" class="icon-btn" data-action="toggle-mute" title="Ses" aria-label="Ses">
           ${muted ? '🔇' : '🔊'}
         </button>
-        <button type="button" class="icon-btn" data-action="toggle-theme" title="Gündüz / Gece modu" aria-label="Tema">
+        <button type="button" class="icon-btn" data-action="toggle-theme" title="Tema" aria-label="Tema">
           ${theme === 'dark' ? '☀️' : '🌙'}
         </button>
       </div>
@@ -63,16 +56,16 @@ function renderTopbar({ mode, state, net, theme, muted }) {
 
 function renderBottomDock({ mode, state, unreadChat }) {
   if (!state) return '';
+  const slimReactions = ['❤️', '😂', '🔥', '👏'];
+  const reactions = slimReactions
+    .map(
+      (emoji) =>
+        `<button type="button" class="react-btn" data-action="send-react" data-emoji="${emoji}" aria-label="Tepki ${emoji}">${emoji}</button>`
+    )
+    .join('');
 
-  const reactions = QUICK_REACTIONS.map(
-    (emoji) =>
-      `<button type="button" class="react-btn" data-action="send-react" data-emoji="${emoji}" aria-label="Tepki ${emoji}">${emoji}</button>`
-  ).join('');
-
-  const extraBtn =
-    mode === 'link'
-      ? `<button type="button" class="btn btn-primary btn-sm" data-action="open-share-modal">Sırayı Gönder</button>`
-      : mode === 'local'
+  const rightBtn =
+    mode === 'local'
       ? `<button type="button" class="btn btn-secondary btn-sm" data-action="toggle-local-player">${escHtml(
           state.players[state.me].avatar
         )} Sıra Değiş</button>`
@@ -84,7 +77,7 @@ function renderBottomDock({ mode, state, unreadChat }) {
     <div class="bottom-dock">
       <div class="dock-inner">
         <div class="react-strip">${reactions}</div>
-        ${extraBtn}
+        ${rightBtn}
       </div>
     </div>
   `;

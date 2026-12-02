@@ -30,22 +30,16 @@ function renderGameFinishedBanner(state) {
 
   return `
     <div class="card stack" style="border:2px solid var(--coop);margin-bottom:14px;">
-      <div class="section-title" style="margin:0;">${bossDone ? 'Bölüm Finali Tamamlandı!' : 'Oyun Sonucu'}</div>
+      <div class="section-title" style="margin:0;">Düello Sonucu</div>
       <div class="h2">${escHtml(headline)}</div>
-      <div class="muted">${escHtml(r.summary)} ${
-        bossDone ? '• 🏆 +100 XP & Yeni Bölüm Açıldı!' : '• Ortak Yolculuğa +20 XP eklendi!'
+      <div class="muted">${escHtml(r.summary)} • ${
+        r.winner === 'p1' || r.winner === 'p2'
+          ? 'Kazanan +25 puan aldı!'
+          : 'İkinize de +15 puan eklendi!'
       }</div>
       <div class="row" style="margin-top:4px;">
-        ${
-          bossDone
-            ? `<button type="button" class="btn btn-primary" data-action="journey-advance">🏆 Ödülü Al & Yeni Bölüme Geç →</button>`
-            : inTourney
-            ? `<button type="button" class="btn btn-primary" data-action="next-tourney">${
-                hasMoreTourney ? 'Sıradaki Turnuva Oyunu →' : 'Turnuva Özetini Gör 🏆'
-              }</button>`
-            : `<button type="button" class="btn btn-primary" data-action="rematch">Tekrar Oyna</button>`
-        }
-        <button type="button" class="btn btn-outline" data-action="back-to-lobby">Harita & Oyunlar</button>
+        <button type="button" class="btn btn-primary" data-action="rematch">Tekrar Oyna</button>
+        <button type="button" class="btn btn-outline" data-action="back-to-lobby">Sezonlara Dön</button>
       </div>
     </div>
   `;
