@@ -11,7 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const ROOM_TTL_SEC = 48 * 60 * 60; // 48 saat
+const ROOM_TTL_SEC = 30 * 24 * 60 * 60; // 30 gün (günlerce süren aşamalı yolculuk için)
 const ROOM_TTL_MS = ROOM_TTL_SEC * 1000;
 const PRESENCE_TTL_SEC = 180; // 3 dakika
 

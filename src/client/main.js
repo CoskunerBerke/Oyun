@@ -7,6 +7,7 @@ const { createTransport } = require('./transport');
 const sound = require('./sound');
 const { renderWelcome, renderLobby } = require('./views/lobby');
 const { renderGameShell } = require('./views/gameViews');
+const { renderJourneyStage } = require('./views/journeyViews');
 const {
   renderTopbar,
   renderBottomDock,
@@ -66,6 +67,13 @@ const ui = {
   lastRoundKey: '',
   lastGameOpenKey: '',
   rulesOpen: true,
+  // Aşamalı Yolculuk yerel UI durumu
+  lobbyTab: 'journey',
+  memoryBookOpen: false,
+  jVoteIdx: null,
+  jChalIdx: null,
+  jWordDraft: '',
+  lastJourneyStageKey: '',
   // Mobil / iOS / Tablet PWA durumu
   canInstallPwa: false,
   isIosBrowser: false,
@@ -288,6 +296,36 @@ const transport = createTransport((next) => {
       }
     }
 
+    // Yolculuk aşaması veya adımı değiştiyse taslakları sıfırla
+    const j = st.journey;
+    const jStageKey =
+      j && j.inStage && j.stage
+        ? `${j.stage.index}:${j.stage.step}:${j.stage.phase}:${st.me}`
+        : '';
+    if (jStageKey !== ui.lastJourneyStageKey) {
+      const prevIdx = ui.lastJourneyStageKey.split(':')[0];
+      const nextIdx = jStageKey.split(':')[0];
+      ui.lastJourneyStageKey = jStageKey;
+      ui.jVoteIdx = null;
+      ui.jChalIdx = null;
+      ui.jWordDraft = '';
+      if (j && j.inStage && nextIdx !== prevIdx) {
+        ui.rulesOpen = true;
+      }
+    }
+    if (
+      j &&
+      j.stage &&
+      j.stage.phase === 'done' &&
+      (!prevState ||
+        !prevState.journey ||
+        !prevState.journey.stage ||
+        prevState.journey.stage.phase !== 'done' ||
+        prevState.journey.stage.index !== j.stage.index)
+    ) {
+      sound.playMatch();
+    }
+
     // Oyun yeni bittiyse kutlama sesi
     if (g && g.finished && (!prevState || !prevState.game || !prevState.game.finished)) {
       sound.playMatch();
@@ -298,6 +336,8 @@ const transport = createTransport((next) => {
     ui.lastSeenChatCount = 0;
     ui.selectedGameId = null;
     ui.lastGameOpenKey = '';
+    ui.lastJourneyStageKey = '';
+    ui.memoryBookOpen = false;
   }
 
   if (drawingActive) {
@@ -349,6 +389,8 @@ function render() {
     mainContent = renderWelcome(ui, savedSession, prefillJoinCode);
   } else if (state.game) {
     mainContent = renderGameShell(state, mode, ui);
+  } else if (state.journey && state.journey.inStage) {
+    mainContent = renderJourneyStage(state, mode, ui);
   } else {
     mainContent = renderLobby(state, mode, ui);
   }
@@ -392,9 +434,33 @@ function render() {
     }
   }
 
-  // Çiz & Tahmin Et tuvalini çiz ve olayları bağla
+  // Çiz & Tahmin Et veya Yolculuk Sıralı Çizim tuvalini bağla
   if (state && state.game && state.game.gameId === 'drawGuess') {
-    setupDrawCanvas(state.game);
+    const g = state.game;
+    setupCanvasEngine(
+      'draw-canvas',
+      g.strokes || [],
+      g.palette,
+      g.myRole === 'drawer' && g.phase === 'draw' && !g.finished,
+      `dg:${g.roundIndex}:${g.phase}`,
+      (stroke) => transport.sendAction('GAME_ACTION', { type: 'STROKE', stroke })
+    );
+  } else if (
+    state &&
+    state.journey &&
+    state.journey.inStage &&
+    state.journey.stage &&
+    state.journey.stage.type === 'miniDraw'
+  ) {
+    const js = state.journey.stage;
+    setupCanvasEngine(
+      'journey-canvas',
+      js.strokes || [],
+      js.palette,
+      js.phase === 'active' && js.step === 1 && js.isMyTurn,
+      `jd:${js.index}:${js.step}:${js.phase}`,
+      (stroke) => transport.sendAction('JOURNEY_ACTION', { type: 'DRAW_STROKE', stroke })
+    );
   }
 }
 
@@ -422,24 +488,21 @@ function drawStrokesOnCtx(ctx, strokes, palette) {
   }
 }
 
-function setupDrawCanvas(game) {
-  const canvas = document.getElementById('draw-canvas');
+function setupCanvasEngine(canvasId, serverStrokes, palette, canDraw, rk, sendStrokeFn) {
+  const canvas = document.getElementById(canvasId);
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
-  const rk = `${game.roundIndex}:${game.phase}`;
   if (rk !== optimisticRoundKey) {
     optimisticRoundKey = rk;
     optimisticStrokes = [];
   }
-  const serverStrokes = game.strokes || [];
   // Sunucu optimistic çizgileri zaten içeriyorsa temizle
   if (optimisticStrokes.length && serverStrokes.length >= optimisticStrokes[0].expectedCount) {
     optimisticStrokes = optimisticStrokes.filter((o) => serverStrokes.length < o.expectedCount);
   }
   const allStrokes = [...serverStrokes, ...optimisticStrokes.map((o) => o.stroke)];
-  drawStrokesOnCtx(ctx, allStrokes, game.palette);
+  drawStrokesOnCtx(ctx, allStrokes, palette);
 
-  const canDraw = game.myRole === 'drawer' && game.phase === 'draw' && !game.finished;
   if (!canDraw) return;
 
   // iPhone / iPad Safari'de çizim yaparken sayfa kaymasını / yenilemesini / çoklu parmak yakınlaştırmayı engelle
@@ -485,7 +548,7 @@ function setupDrawCanvas(game) {
     // iOS avuç içi reddi veya kazara kenar dokunuşu hemen iptal edildiyse çizgiyi çöpe at
     if (canceled && currentDrawPoints.length <= 6) {
       currentDrawPoints = [];
-      drawStrokesOnCtx(ctx, [...(game.strokes || []), ...optimisticStrokes.map((o) => o.stroke)], game.palette);
+      drawStrokesOnCtx(ctx, [...serverStrokes, ...optimisticStrokes.map((o) => o.stroke)], palette);
       if (pendingRender) {
         pendingRender = false;
         render();
@@ -505,11 +568,11 @@ function setupDrawCanvas(game) {
     };
     currentDrawPoints = [];
 
-    const expectedCount = (game.strokes ? game.strokes.length : 0) + optimisticStrokes.length + 1;
+    const expectedCount = serverStrokes.length + optimisticStrokes.length + 1;
     optimisticStrokes.push({ stroke, expectedCount });
 
     try {
-      await transport.sendAction('GAME_ACTION', { type: 'STROKE', stroke });
+      await sendStrokeFn(stroke);
     } catch (err) {
       optimisticStrokes = optimisticStrokes.filter((o) => o.stroke !== stroke);
       showToast(err.message);
@@ -541,7 +604,7 @@ function setupDrawCanvas(game) {
 
     const [x, y] = clampCoords(rx, ry);
     currentDrawPoints = [x, y];
-    ctx.strokeStyle = game.palette[ui.drawColor] || '#231F20';
+    ctx.strokeStyle = palette[ui.drawColor] || '#231F20';
     ctx.lineWidth = ui.drawWidth;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -581,7 +644,7 @@ function setupDrawCanvas(game) {
     }
 
     currentDrawPoints.push(x, y);
-    ctx.strokeStyle = game.palette[ui.drawColor] || '#231F20';
+    ctx.strokeStyle = palette[ui.drawColor] || '#231F20';
     ctx.lineWidth = ui.drawWidth;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -677,10 +740,53 @@ async function handleWordKey(key) {
   }
 }
 
+// Yolculuk Gizli 5 Harf tuş işleme
+async function handleJourneyWordKey(key) {
+  const st = snapshot.state;
+  const js = st && st.journey && st.journey.inStage && st.journey.stage;
+  if (!js || js.type !== 'secretWordStep' || js.step !== 2 || !js.isMyTurn || js.phase !== 'active') return;
+
+  if (key === 'BACK') {
+    const arr = Array.from(ui.jWordDraft);
+    arr.pop();
+    ui.jWordDraft = arr.join('');
+    render();
+    return;
+  }
+  if (key === 'ENTER') {
+    if (Array.from(ui.jWordDraft).length !== 5) {
+      showToast('5 harf tamamlamalısın.');
+      return;
+    }
+    try {
+      sound.playTap();
+      const word = ui.jWordDraft;
+      ui.jWordDraft = '';
+      await transport.sendAction('JOURNEY_ACTION', { type: 'WORD_GUESS', word });
+    } catch (err) {
+      showToast(err.message);
+    }
+    return;
+  }
+  const up = trUpper(key);
+  if (Array.from(up).length === 1 && isValidTurkishLetters(up)) {
+    if (Array.from(ui.jWordDraft).length < 5) {
+      ui.jWordDraft += up;
+      sound.playTap();
+      render();
+    }
+  }
+}
+
 // Aynı Cihaz modunda otomatik gizlilik perdesi ile oyuncu değiştir
 function maybeLocalSwitchPrompt(nextPid) {
   if (snapshot.mode !== 'local') return;
   const st = snapshot.state;
+  if (st && st.journey && st.journey.inStage && st.journey.stage && st.journey.stage.phase === 'active') {
+    ui.curtainForPlayer = nextPid;
+    transport.switchLocalPlayer(nextPid);
+    return;
+  }
   if (!st || !st.game || st.game.finished) {
     transport.switchLocalPlayer(nextPid);
     return;
@@ -740,7 +846,21 @@ root.addEventListener('input', (ev) => {
     saveProfilePrefs();
   } else {
     ui.drafts[draftKey] = el.value;
-    if (['chatText', 'swClue', 'swGuess', 'drawGuess', 'syncFree'].includes(draftKey)) {
+    if (
+      [
+        'chatText',
+        'swClue',
+        'swGuess',
+        'drawGuess',
+        'syncFree',
+        'jStoryLine',
+        'jVoteNote',
+        'jChalHint',
+        'jDrawGuess',
+        'jWordSet',
+        'jWordHint'
+      ].includes(draftKey)
+    ) {
       transport.setTyping();
     }
   }
@@ -807,6 +927,27 @@ root.addEventListener('submit', async (ev) => {
       ui.drafts.wdCustomWord = '';
       ui.drafts.wdCustomHint = '';
       sound.playTap();
+    } else if (formId === 'j-draw-guess-form') {
+      const text = (ui.drafts.jDrawGuess || '').trim();
+      if (!text) return;
+      ui.drafts.jDrawGuess = '';
+      await transport.sendAction('JOURNEY_ACTION', { type: 'DRAW_GUESS', text });
+      sound.playTap();
+    } else if (formId === 'j-word-set-form') {
+      const word = (ui.drafts.jWordSet || '').trim();
+      const hint = (ui.drafts.jWordHint || '').trim();
+      await transport.sendAction('JOURNEY_ACTION', { type: 'WORD_SET', word, hint });
+      ui.drafts.jWordSet = '';
+      ui.drafts.jWordHint = '';
+      sound.playMatch();
+      showToast('+15 XP kazandın! Sıra şimdi sevgilinde.');
+    } else if (formId === 'j-story-form') {
+      const text = (ui.drafts.jStoryLine || '').trim();
+      if (!text) return;
+      await transport.sendAction('JOURNEY_ACTION', { type: 'STORY_LINE', text });
+      ui.drafts.jStoryLine = '';
+      sound.playMatch();
+      showToast('+10 XP kazandın! Sıra sevgiline geçti.');
     }
   } catch (err) {
     showToast(err.message);
@@ -826,6 +967,7 @@ root.addEventListener('click', async (ev) => {
     ui.chatOpen = false;
     ui.netModalOpen = false;
     ui.shareModalOpen = false;
+    ui.memoryBookOpen = false;
     render();
     return;
   }
@@ -1294,27 +1436,158 @@ root.addEventListener('click', async (ev) => {
         sound.playTap();
         syncLocalPublicTurn();
         break;
+
+      // AŞAMALI YOLCULUK AKSİYONLARI
+      case 'set-lobby-tab':
+        ui.lobbyTab = target.dataset.tab === 'free' ? 'free' : 'journey';
+        sound.playTap();
+        render();
+        break;
+
+      case 'open-memories':
+        ui.memoryBookOpen = true;
+        render();
+        break;
+
+      case 'close-memories':
+        ui.memoryBookOpen = false;
+        render();
+        break;
+
+      case 'journey-open':
+        await transport.sendAction('JOURNEY_OPEN', { startBoss: false });
+        sound.playTap();
+        break;
+
+      case 'journey-start-boss':
+        await transport.sendAction('JOURNEY_OPEN', { startBoss: true });
+        sound.playMatch();
+        break;
+
+      case 'journey-close':
+        await transport.sendAction('JOURNEY_CLOSE');
+        sound.playTap();
+        break;
+
+      case 'journey-advance':
+        await transport.sendAction('JOURNEY_ACTION', { type: 'ADVANCE_STAGE', openNext: true });
+        sound.playMatch();
+        break;
+
+      case 'whatsapp-nudge': {
+        const st = snapshot.state;
+        const js = st && st.journey && st.journey.stage;
+        const stageTitle = js ? `Aşama ${js.index + 1}: ${js.title}` : 'Yeni aşama';
+        const url = `${window.location.origin}${window.location.pathname}?oda=${st.code}`;
+        const msg = `Sıra sende! ❤️ ${stageTitle} seni bekliyor — hamleni yapıp puanı toplayalım:\n${url}`;
+        window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+        break;
+      }
+
+      case 'j-vote-pick':
+        ui.jVoteIdx = Number(target.dataset.idx);
+        sound.playTap();
+        render();
+        break;
+
+      case 'j-vote-submit':
+        if (ui.jVoteIdx === null) return;
+        await transport.sendAction('JOURNEY_ACTION', {
+          type: 'VOTE',
+          index: ui.jVoteIdx,
+          note: (ui.drafts.jVoteNote || '').trim()
+        });
+        ui.jVoteIdx = null;
+        ui.drafts.jVoteNote = '';
+        sound.playMatch();
+        break;
+
+      case 'j-chal-pick':
+        ui.jChalIdx = Number(target.dataset.idx);
+        sound.playTap();
+        render();
+        break;
+
+      case 'j-chal-submit':
+        if (ui.jChalIdx === null) return;
+        await transport.sendAction('JOURNEY_ACTION', {
+          type: 'PICK',
+          index: ui.jChalIdx,
+          hint: (ui.drafts.jChalHint || '').trim()
+        });
+        ui.jChalIdx = null;
+        ui.drafts.jChalHint = '';
+        sound.playMatch();
+        break;
+
+      case 'j-draw-undo':
+        optimisticStrokes = [];
+        await transport.sendAction('JOURNEY_ACTION', { type: 'DRAW_UNDO' });
+        break;
+
+      case 'j-draw-clear':
+        optimisticStrokes = [];
+        await transport.sendAction('JOURNEY_ACTION', { type: 'DRAW_CLEAR' });
+        break;
+
+      case 'j-draw-submit':
+        optimisticStrokes = [];
+        await transport.sendAction('JOURNEY_ACTION', { type: 'DRAW_SUBMIT' });
+        sound.playMatch();
+        showToast('+15 XP kazandın! Çizimin sevgiline gönderildi.');
+        break;
+
+      case 'j-draw-hint':
+        await transport.sendAction('JOURNEY_ACTION', { type: 'DRAW_HINT' });
+        sound.playTap();
+        break;
+
+      case 'j-draw-pass':
+        await transport.sendAction('JOURNEY_ACTION', { type: 'DRAW_PASS' });
+        break;
+
+      case 'j-word-random':
+        await transport.sendAction('JOURNEY_ACTION', {
+          type: 'WORD_SET',
+          random: true,
+          hint: (ui.drafts.jWordHint || '').trim()
+        });
+        ui.drafts.jWordSet = '';
+        ui.drafts.jWordHint = '';
+        sound.playMatch();
+        showToast('+15 XP kazandın! Hazır TDK şifresi sevgiline gönderildi.');
+        break;
+
+      case 'j-wd-key':
+        await handleJourneyWordKey(target.dataset.key);
+        break;
     }
   } catch (err) {
     showToast(err.message || 'Bir sorun oluştu.');
   }
 });
 
-// Fiziksel klavye desteği (Kelime Düellosu için!)
+// Fiziksel klavye desteği (Kelime Düellosu ve Yolculuk Gizli 5 Harf için!)
 window.addEventListener('keydown', (ev) => {
   const activeTag = document.activeElement && document.activeElement.tagName;
   if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
-  const g = snapshot.state && snapshot.state.game;
-  if (!g || g.gameId !== 'wordDuel') return;
+  const st = snapshot.state;
+  const g = st && st.game;
+  const js = st && st.journey && st.journey.inStage && st.journey.stage;
 
+  const inWordDuel = Boolean(g && g.gameId === 'wordDuel');
+  const inJourneyWord = Boolean(js && js.type === 'secretWordStep' && js.step === 2 && js.isMyTurn);
+  if (!inWordDuel && !inJourneyWord) return;
+
+  const dispatch = inWordDuel ? handleWordKey : handleJourneyWordKey;
   if (ev.key === 'Backspace') {
     ev.preventDefault();
-    handleWordKey('BACK');
+    dispatch('BACK');
   } else if (ev.key === 'Enter') {
     ev.preventDefault();
-    handleWordKey('ENTER');
+    dispatch('ENTER');
   } else if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
-    handleWordKey(ev.key);
+    dispatch(ev.key);
   }
 });
 

@@ -3,7 +3,7 @@
 // İkimiz PWA Service Worker — Zayıf internette sıfır bekleme için uygulama kabuğunu telefonda önbelleğe alır.
 // /api/* isteklerini asla önbelleğe almaz (canlı hamleler her zaman sunucudan gider).
 
-const CACHE_NAME = 'ikimiz-shell-v5';
+const CACHE_NAME = 'ikimiz-shell-v6';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -58,19 +58,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Statik varlıklar: Önbellekten anında sun + arka planda sessizce güncelle (stale-while-revalidate)
+  // Statik varlıklar: Ağ öncelikli + zayıf/kopuk ağda anında önbellek yedeği (hem hep güncel hem çevrimdışı çalışır!)
   event.respondWith(
-    caches.match(req).then((cached) => {
-      const networkFetch = fetch(req)
-        .then((res) => {
-          if (res && res.status === 200) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || networkFetch;
-    })
+    fetch(req)
+      .then((res) => {
+        if (res && res.status === 200) {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
+        }
+        return res;
+      })
+      .catch(() => caches.match(req))
   );
 });

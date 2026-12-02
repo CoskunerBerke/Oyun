@@ -29,7 +29,9 @@ function renderTopbar({ mode, state, net, theme, muted }) {
 
   const leftBtn = state
     ? state.game
-      ? `<button type="button" class="icon-btn" data-action="back-to-lobby">← Oyunlar</button>`
+      ? `<button type="button" class="icon-btn" data-action="back-to-lobby">← Harita / Oyunlar</button>`
+      : state.journey && state.journey.inStage
+      ? `<button type="button" class="icon-btn" data-action="journey-close">← Harita</button>`
       : `<button type="button" class="icon-btn" data-action="leave-room">← Çıkış</button>`
     : `<div class="brand-mark"><span class="brand-dot">♥</span><span>İkimiz</span></div>`;
 

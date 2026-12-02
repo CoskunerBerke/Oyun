@@ -2,6 +2,14 @@
 
 const { getGame, getDefaultConfig, buildTournamentPlaylist } = require('./games');
 const { AVATARS, QUICK_REACTIONS } = require('./content');
+const journeyEngine = require('./journeyEngine');
+
+function ensureJourney(room) {
+  if (!room.journey) {
+    room.journey = journeyEngine.initJourney();
+  }
+  return room.journey;
+}
 
 function makeToken() {
   return (
@@ -46,6 +54,8 @@ function createRoom({ code, hostName, hostAvatar }) {
       playedIds: []
     },
     game: null,
+    activeBossStage: null,
+    journey: journeyEngine.initJourney(),
     tournament: null, // { active, index, playlist: [{gameId, config}], results: [], finished }
     chat: [],
     lastReaction: null,
@@ -119,6 +129,21 @@ function recordGameCompletion(room, gameState) {
     room.stats.playedIds.push(gameState.gameId);
   }
 
+  const j = ensureJourney(room);
+  if (
+    room.activeBossStage !== null &&
+    room.activeBossStage !== undefined &&
+    j.stage &&
+    j.stage.index === room.activeBossStage &&
+    j.stage.type === 'bossDuel'
+  ) {
+    journeyEngine.completeBossStage(j, r.summary);
+    room.activeBossStage = null;
+  } else {
+    // Serbest oyunlar da ortak yolculuğa +20 XP kazandırır!
+    journeyEngine.awardFreePlayXp(j, 20);
+  }
+
   if (room.tournament && room.tournament.active && !room.tournament.finished) {
     const mod = getGame(gameState.gameId);
     room.tournament.results.push({
@@ -184,7 +209,37 @@ function applyAction(room, playerId, action) {
     if (!mod) return { ok: false, error: 'Oyun modu bulunamadı.' };
     const cfg = { ...getDefaultConfig(payload.gameId), ...(payload.config || {}) };
     room.tournament = null;
+    room.activeBossStage = null;
+    ensureJourney(room).inStage = false;
     room.game = mod.init(cfg);
+  } else if (action.type === 'JOURNEY_OPEN') {
+    const j = ensureJourney(room);
+    room.tournament = null;
+    if (j.stage && j.stage.type === 'bossDuel' && j.stage.phase === 'active' && payload.startBoss) {
+      if (!room.players.p2) {
+        return { ok: false, error: 'Bölüm Finali masa oyunu için sevgilinin de odaya katılması gerekiyor.' };
+      }
+      const mod = getGame(j.stage.gameId);
+      if (!mod) return { ok: false, error: 'Final oyunu bulunamadı.' };
+      const cfg = { ...getDefaultConfig(j.stage.gameId), ...(j.stage.gameConfig || {}) };
+      room.activeBossStage = j.stage.index;
+      j.inStage = false;
+      room.game = mod.init(cfg);
+    } else {
+      room.game = null;
+      room.activeBossStage = null;
+      j.inStage = true;
+    }
+  } else if (action.type === 'JOURNEY_CLOSE') {
+    ensureJourney(room).inStage = false;
+    room.game = null;
+    room.activeBossStage = null;
+  } else if (action.type === 'JOURNEY_ACTION') {
+    const j = ensureJourney(room);
+    const res = journeyEngine.applyJourneyAction(j, playerId, payload);
+    if (!res.ok) return { ok: false, error: res.error };
+    room.journey = res.journey;
+    room.game = null;
   } else if (action.type === 'START_TOURNAMENT') {
     if (!room.players.p2) {
       return { ok: false, error: 'Turnuva için 2. oyuncunun katılması gerekiyor.' };
@@ -192,6 +247,8 @@ function applyAction(room, playerId, action) {
     const playlist = buildTournamentPlaylist(payload.length || 3, payload.vibe || 'mix');
     const first = playlist[0];
     const mod = getGame(first.gameId);
+    room.activeBossStage = null;
+    ensureJourney(room).inStage = false;
     room.tournament = {
       active: true,
       vibe: payload.vibe || 'mix',
@@ -224,6 +281,8 @@ function applyAction(room, playerId, action) {
   } else if (action.type === 'BACK_TO_LOBBY') {
     room.game = null;
     room.tournament = null;
+    room.activeBossStage = null;
+    ensureJourney(room).inStage = false;
   } else if (action.type === 'GAME_ACTION') {
     if (!room.game) return { ok: false, error: 'Aktif bir oyun yok.' };
     const mod = getGame(room.game.gameId);
@@ -282,6 +341,8 @@ function getPublicView(room, playerId) {
       ...room.stats,
       badges: computeBadges(room.stats)
     },
+    activeBossStage: room.activeBossStage !== undefined ? room.activeBossStage : null,
+    journey: journeyEngine.getPublicJourneyView(ensureJourney(room), playerId),
     tournament: room.tournament,
     game: gameView,
     chat: room.chat,

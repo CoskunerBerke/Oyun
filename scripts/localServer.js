@@ -14,7 +14,7 @@ const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const SNAPSHOT_FILE = path.join(DATA_DIR, 'rooms.json');
 const MAX_BODY_BYTES = 64 * 1024;
-const ROOM_TTL_MS = 48 * 60 * 60 * 1000; // 48 saat
+const ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 gün
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',

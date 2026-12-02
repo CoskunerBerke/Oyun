@@ -22,21 +22,30 @@ function renderGameFinishedBanner(state) {
   const inTourney = state.tournament && state.tournament.active;
   const hasMoreTourney =
     inTourney && state.tournament.index + 1 < state.tournament.playlist.length;
+  const bossDone =
+    state.journey &&
+    state.journey.stage &&
+    state.journey.stage.type === 'bossDuel' &&
+    state.journey.stage.phase === 'done';
 
   return `
     <div class="card stack" style="border:2px solid var(--coop);margin-bottom:14px;">
-      <div class="section-title" style="margin:0;">Oyun Sonucu</div>
+      <div class="section-title" style="margin:0;">${bossDone ? 'Bölüm Finali Tamamlandı!' : 'Oyun Sonucu'}</div>
       <div class="h2">${escHtml(headline)}</div>
-      <div class="muted">${escHtml(r.summary)}</div>
+      <div class="muted">${escHtml(r.summary)} ${
+        bossDone ? '• 🏆 +100 XP & Yeni Bölüm Açıldı!' : '• Ortak Yolculuğa +20 XP eklendi!'
+      }</div>
       <div class="row" style="margin-top:4px;">
         ${
-          inTourney
+          bossDone
+            ? `<button type="button" class="btn btn-primary" data-action="journey-advance">🏆 Ödülü Al & Yeni Bölüme Geç →</button>`
+            : inTourney
             ? `<button type="button" class="btn btn-primary" data-action="next-tourney">${
                 hasMoreTourney ? 'Sıradaki Turnuva Oyunu →' : 'Turnuva Özetini Gör 🏆'
               }</button>`
             : `<button type="button" class="btn btn-primary" data-action="rematch">Tekrar Oyna</button>`
         }
-        <button type="button" class="btn btn-outline" data-action="back-to-lobby">Başka Oyun Seç</button>
+        <button type="button" class="btn btn-outline" data-action="back-to-lobby">Harita & Oyunlar</button>
       </div>
     </div>
   `;

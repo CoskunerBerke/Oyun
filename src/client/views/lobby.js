@@ -3,6 +3,7 @@
 const { GAME_LIST, CATEGORIES, getGame } = require('../../shared/games');
 const { AVATARS } = require('../../shared/content');
 const { escHtml, badgeLabel, describePresence } = require('./helpers');
+const { renderJourneyMap } = require('./journeyViews');
 
 function renderWelcome(ui, savedSession, prefillJoinCode) {
   const nameVal = escHtml(ui.profileName);
@@ -58,10 +59,10 @@ function renderWelcome(ui, savedSession, prefillJoinCode) {
   return `
     <div class="stack">
       <div class="hero-intro">
-        <h1 class="h1">Uzakta olsanız da<br/>aynı masada olun.</h1>
+        <h1 class="h1">Uzakta olsanız da<br/>aynı yolculukta olun.</h1>
         <p class="muted" style="margin:0;">
-          10 farklı oyun modu, sohbet kartları, çizim ve klasik masa oyunları.
-          iPhone, iPad, tablet ve bilgisayar uyumlu — zayıf internette bile yüzlerce hamle tek bir fotoğraftan az veri harcar.
+          Sırayla birinizin yapıp diğerinin devam ettiği 25+ aşamalı ortak yolculuk, anı defteri, puanlar ve 10 serbest oyun modu.
+          iPhone, iPad, tablet ve bilgisayar uyumlu — zayıf internette bile sorunsuz akar.
         </p>
       </div>
 
@@ -238,50 +239,28 @@ function renderLobby(state, mode, ui) {
     )}</span></span> • ${state.stats.wins[pid]} galibiyet`;
   };
 
-  return `
-    <div class="stack">
-      <div class="card stack">
-        ${inviteBlock}
+  const isJourneyTab = ui.lobbyTab !== 'free';
+  const stageTurnTag =
+    state.journey && state.journey.stage
+      ? state.journey.stage.phase === 'done'
+        ? ' ✨'
+        : state.journey.stage.isMyTurn
+        ? ' • Sıra Sende'
+        : ''
+      : '';
 
-        <div class="players-strip">
-          <div class="player-card p1">
-            <div class="player-avatar">${p1.avatar}</div>
-            <div class="player-meta">
-              <div class="player-name">${escHtml(p1.name)} ${state.me === 'p1' ? '(Sen)' : ''}</div>
-              <div class="small muted">${renderPlayerStatus('p1', p1)}</div>
-            </div>
-          </div>
+  const lobbyTabsHtml = `
+    <div class="lobby-tabs">
+      <button type="button" class="lobby-tab ${isJourneyTab ? 'active' : ''}" data-action="set-lobby-tab" data-tab="journey">
+        🗺️ Aşamalı Yolculuk${stageTurnTag}
+      </button>
+      <button type="button" class="lobby-tab ${!isJourneyTab ? 'active' : ''}" data-action="set-lobby-tab" data-tab="free">
+        🎲 Serbest Oyunlar (10)
+      </button>
+    </div>
+  `;
 
-          ${
-            p2
-              ? `<div class="player-card p2">
-                  <div class="player-avatar">${p2.avatar}</div>
-                  <div class="player-meta">
-                    <div class="player-name">${escHtml(p2.name)} ${state.me === 'p2' ? '(Sen)' : ''}</div>
-                    <div class="small muted">${renderPlayerStatus('p2', p2)}</div>
-                  </div>
-                </div>`
-              : `<div class="player-card p2 waiting">
-                  <div class="player-avatar">💌</div>
-                  <div class="player-meta">
-                    <div class="player-name">Sevgilin bekleniyor...</div>
-                    <div class="small muted">Linki veya ${escHtml(state.code)} kodunu paylaş</div>
-                  </div>
-                </div>`
-          }
-        </div>
-
-        ${
-          state.stats.gamesPlayed > 0
-            ? `<div class="row-between small muted" style="padding-top:4px;border-top:1px solid var(--border);">
-                <span>Oynanan: <strong>${state.stats.gamesPlayed}</strong> oyun</span>
-                <span>Birlikte Uyum Puanı: <strong>${state.stats.points.coop}</strong></span>
-                <span>Skor: <strong>${state.stats.points.p1} - ${state.stats.points.p2}</strong></span>
-              </div>${badgesHtml}`
-            : ''
-        }
-      </div>
-
+  const freeGamesBody = `
       ${tournamentSummary}
 
       <div class="card tournament-card">
@@ -289,7 +268,7 @@ function renderLobby(state, mode, ui) {
           <div style="flex:1;min-width:220px;">
             <div class="section-title" style="margin-bottom:4px;">Kararsız mısınız?</div>
             <div class="h2">Karışık Gece Turnuvası</div>
-            <p class="muted small" style="margin:0;">Otomatik seçilen 3, 5 veya 7 farklı oyun arka arkaya gelsin, sonunda gecenin özeti çıksın.</p>
+            <p class="muted small" style="margin:0;">Otomatik seçilen 3, 5 veya 7 farklı oyun arka arkaya gelsin, sonunda gecenin özeti çıksın. Her oyun ortak yolculuğa +20 XP ekler!</p>
           </div>
           <div class="row" style="gap:6px;">
             <select class="select" style="width:auto;min-height:40px;" data-action="set-tourney-vibe">
@@ -317,6 +296,55 @@ function renderLobby(state, mode, ui) {
         <div class="filter-bar" style="margin-bottom:12px;">${filterHtml}</div>
         <div class="games-grid">${gamesHtml}</div>
       </div>
+  `;
+
+  return `
+    <div class="stack">
+      <div class="card stack">
+        ${inviteBlock}
+
+        <div class="players-strip">
+          <div class="player-card p1">
+            <div class="player-avatar">${p1.avatar}</div>
+            <div class="player-meta">
+              <div class="player-name">${escHtml(p1.name)} ${state.me === 'p1' ? '(Sen)' : ''}</div>
+              <div class="small muted">${renderPlayerStatus('p1', p1)}</div>
+            </div>
+          </div>
+
+          ${
+            p2
+              ? `<div class="player-card p2">
+                  <div class="player-avatar">${p2.avatar}</div>
+                  <div class="player-meta">
+                    <div class="player-name">${escHtml(p2.name)} ${state.me === 'p2' ? '(Sen)' : ''}</div>
+                    <div class="small muted">${renderPlayerStatus('p2', p2)}</div>
+                  </div>
+                </div>`
+              : `<div class="player-card p2 waiting">
+                  <div class="player-avatar">💌</div>
+                  <div class="player-meta">
+                    <div class="player-name">Sevgilin bekleniyor...</div>
+                    <div class="small muted">İlk aşamayı şimdiden başlatabilirsin!</div>
+                  </div>
+                </div>`
+          }
+        </div>
+
+        ${
+          state.stats.gamesPlayed > 0
+            ? `<div class="row-between small muted" style="padding-top:4px;border-top:1px solid var(--border);">
+                <span>Oynanan: <strong>${state.stats.gamesPlayed}</strong> oyun</span>
+                <span>Birlikte Uyum Puanı: <strong>${state.stats.points.coop}</strong></span>
+                <span>Skor: <strong>${state.stats.points.p1} - ${state.stats.points.p2}</strong></span>
+              </div>${badgesHtml}`
+            : ''
+        }
+      </div>
+
+      ${lobbyTabsHtml}
+
+      ${isJourneyTab ? renderJourneyMap(state, mode, ui) : freeGamesBody}
     </div>
     ${setupModal}
   `;
